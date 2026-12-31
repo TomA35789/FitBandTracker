@@ -1,5 +1,6 @@
 package com.fitbandtracker.app.data.repository
 
+import com.fitbandtracker.app.data.local.BuiltInFrenchFoodCatalog
 import com.fitbandtracker.app.data.local.dao.FoodDao
 import com.fitbandtracker.app.data.local.entity.FavoriteMealEntity
 import com.fitbandtracker.app.data.local.entity.FoodEntryEntity
@@ -63,11 +64,28 @@ class NutritionRepositoryImpl @Inject constructor(
     override suspend fun deleteFavoriteMeal(id: Long) =
         foodDao.deleteFavorite(id)
 
-    override suspend fun searchProducts(query: String): Result<List<FoodProductSearchResult>> =
-        runCatching {
+    override suspend fun searchProducts(query: String): Result<List<FoodProductSearchResult>> {
+        val localMatches = BuiltInFrenchFoodCatalog.searchLocal(query)
+        val remoteResult = runCatching {
             val response = api.searchProducts(query = query.trim())
-            response.products.mapNotNull { it.toSearchResult() }
+            response.products
+                .mapNotNull { it.toSearchResult() }
+                .sortedByDescending { it.caloriesPer100g > 0.0 }
+                .distinctBy { "${it.name.lowercase()}_${it.brand.lowercase()}" }
         }
+        return remoteResult.fold(
+            onSuccess = { remote ->
+                Result.success((localMatches + remote).distinctBy { it.barcode.ifBlank { it.name.lowercase() } })
+            },
+            onFailure = { error ->
+                if (localMatches.isNotEmpty()) {
+                    Result.success(localMatches)
+                } else {
+                    Result.failure(error)
+                }
+            }
+        )
+    }
 
     override suspend fun lookupBarcode(barcode: String): Result<FoodProductSearchResult?> =
         runCatching {
@@ -79,15 +97,21 @@ class NutritionRepositoryImpl @Inject constructor(
         val resolvedName = productNameFr?.takeIf { it.isNotBlank() }
             ?: productName?.takeIf { it.isNotBlank() }
             ?: return null
-        val kcal = nutriments?.energyKcal100g ?: nutriments?.energyKcalFallback ?: 0.0
+
+        val kcalFromKj = nutriments?.energyKj100g?.let { it / 4.184 }
+        val kcal = (nutriments?.energyKcal100g
+            ?: nutriments?.energyKcalFallback
+            ?: kcalFromKj
+            ?: 0.0).coerceAtLeast(0.0)
+
         return FoodProductSearchResult(
-            barcode = code ?: fallbackCode,
+            barcode = code?.takeIf { it.isNotBlank() } ?: fallbackCode,
             name = resolvedName.trim(),
             brand = brands?.trim().orEmpty(),
             caloriesPer100g = kcal,
-            proteinPer100g = nutriments?.proteins100g ?: 0.0,
-            carbsPer100g = nutriments?.carbohydrates100g ?: 0.0,
-            fatPer100g = nutriments?.fat100g ?: 0.0
+            proteinPer100g = (nutriments?.proteins100g ?: 0.0).coerceAtLeast(0.0),
+            carbsPer100g = (nutriments?.carbohydrates100g ?: 0.0).coerceAtLeast(0.0),
+            fatPer100g = (nutriments?.fat100g ?: 0.0).coerceAtLeast(0.0)
         )
     }
 

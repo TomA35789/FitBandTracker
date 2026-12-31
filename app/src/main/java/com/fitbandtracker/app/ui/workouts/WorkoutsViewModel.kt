@@ -5,11 +5,16 @@ import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fitbandtracker.app.data.ble.BleHeartRateManager
+import com.fitbandtracker.app.data.repository.ExerciseCatalogRepository
+import com.fitbandtracker.app.domain.model.BiometricSnapshot
 import com.fitbandtracker.app.domain.model.BleHeartRateState
+import com.fitbandtracker.app.domain.model.ExerciseCatalogItem
 import com.fitbandtracker.app.domain.model.ExercisePreviousPerformance
+import com.fitbandtracker.app.domain.model.MuscleGroup
 import com.fitbandtracker.app.domain.model.StrengthSet
 import com.fitbandtracker.app.domain.model.WorkoutSession
 import com.fitbandtracker.app.domain.model.WorkoutType
+import com.fitbandtracker.app.domain.repository.BiometricRepository
 import com.fitbandtracker.app.domain.repository.WorkoutRepository
 import com.fitbandtracker.app.domain.usecase.DateUtils
 import com.fitbandtracker.app.widget.FitBandGlanceWidget
@@ -31,10 +36,20 @@ data class WorkoutsUiState(
     val workouts: List<WorkoutSession> = emptyList(),
     val selectedWorkoutId: Long? = null,
     val selectedWorkoutSets: List<StrengthSet> = emptyList(),
+    val sessionPrimaryMuscles: Set<MuscleGroup> = emptySet(),
+    val sessionSecondaryMuscles: Set<MuscleGroup> = emptySet(),
     val previousPerformance: ExercisePreviousPerformance? = null,
     val knownExercises: List<String> = emptyList(),
+    val todayBiometrics: BiometricSnapshot? = null,
     val bleState: BleHeartRateState = BleHeartRateState(),
     val discoveredBleDevices: List<Pair<String, String>> = emptyList(),
+    // Exercise API & Muscle Diagram tab state
+    val selectedMuscleFilter: MuscleGroup? = null,
+    val exerciseSearchQuery: String = "",
+    val catalogExercises: List<ExerciseCatalogItem> = emptyList(),
+    val selectedCatalogExercise: ExerciseCatalogItem? = null,
+    val isLoadingExercises: Boolean = false,
+    val prefillExerciseName: String = "",
     val feedbackMessage: String? = null
 )
 
@@ -43,23 +58,38 @@ data class WorkoutsUiState(
 class WorkoutsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val workoutRepository: WorkoutRepository,
+    private val biometricRepository: BiometricRepository,
+    private val exerciseCatalogRepository: ExerciseCatalogRepository,
     private val bleHeartRateManager: BleHeartRateManager,
     private val waterReminderScheduler: WaterReminderScheduler
 ) : ViewModel() {
 
+    private val today = DateUtils.todayIso()
     private val selectedWorkoutId = MutableStateFlow<Long?>(null)
     private val previousPerformance = MutableStateFlow<ExercisePreviousPerformance?>(null)
     private val knownExercises = MutableStateFlow<List<String>>(emptyList())
     private val feedbackMessage = MutableStateFlow<String?>(null)
+    private val prefillExerciseName = MutableStateFlow("")
+
+    private val selectedMuscleFilter = MutableStateFlow<MuscleGroup?>(null)
+    private val exerciseSearchQuery = MutableStateFlow("")
+    private val catalogExercises = MutableStateFlow<List<ExerciseCatalogItem>>(
+        exerciseCatalogRepository.builtInFrenchExercises
+    )
+    private val selectedCatalogExercise = MutableStateFlow<ExerciseCatalogItem?>(
+        exerciseCatalogRepository.builtInFrenchExercises.firstOrNull()
+    )
+    private val isLoadingExercises = MutableStateFlow(false)
 
     private val selectedSetsFlow = selectedWorkoutId.flatMapLatest { id ->
         if (id == null) flowOf(emptyList()) else workoutRepository.observeSetsForWorkout(id)
     }
 
-    private val bleBundleFlow = combine(
+    private val bleAndBioFlow = combine(
         bleHeartRateManager.state,
-        bleHeartRateManager.discoveredDevices
-    ) { state, devices -> state to devices }
+        bleHeartRateManager.discoveredDevices,
+        biometricRepository.observeSnapshotForDate(today)
+    ) { ble, devices, bio -> Triple(ble, devices, bio) }
 
     private val workoutBundleFlow = combine(
         workoutRepository.observeAllWorkouts(),
@@ -71,34 +101,138 @@ class WorkoutsViewModel @Inject constructor(
         WorkoutBundle(workouts, selId, sets, prevPerf, exercises)
     }
 
+    private val catalogBundleFlow = combine(
+        selectedMuscleFilter,
+        exerciseSearchQuery,
+        catalogExercises,
+        selectedCatalogExercise,
+        isLoadingExercises
+    ) { filter, query, list, selected, loading ->
+        CatalogBundle(filter, query, list, selected, loading)
+    }
+
     val uiState: StateFlow<WorkoutsUiState> = combine(
         workoutBundleFlow,
-        bleBundleFlow,
+        bleAndBioFlow,
+        catalogBundleFlow,
+        prefillExerciseName,
         feedbackMessage
-    ) { w, (ble, devices), msg ->
+    ) { w, (ble, devices, bio), cat, prefill, msg ->
+        // Compute active session muscle heatmap from logged strength sets
+        val sessionPrimary = mutableSetOf<MuscleGroup>()
+        val sessionSecondary = mutableSetOf<MuscleGroup>()
+        w.sets.map { it.exerciseName }.distinct().forEach { exName ->
+            val (p, s) = exerciseCatalogRepository.inferMusclesForExerciseName(exName)
+            sessionPrimary.addAll(p)
+            sessionSecondary.addAll(s)
+        }
+
+        val filteredCatalog = if (cat.query.isBlank()) {
+            cat.exercises
+        } else {
+            val q = cat.query.trim().lowercase()
+            cat.exercises.filter {
+                it.name.lowercase().contains(q) ||
+                    it.category.lowercase().contains(q) ||
+                    it.primaryMuscles.any { m -> m.displayName.lowercase().contains(q) }
+            }
+        }
+
         WorkoutsUiState(
             workouts = w.workouts,
             selectedWorkoutId = w.selectedId,
             selectedWorkoutSets = w.sets,
+            sessionPrimaryMuscles = sessionPrimary,
+            sessionSecondaryMuscles = sessionSecondary - sessionPrimary,
             previousPerformance = w.prevPerf,
             knownExercises = w.exercises,
+            todayBiometrics = bio,
             bleState = ble,
             discoveredBleDevices = devices,
+            selectedMuscleFilter = cat.filter,
+            exerciseSearchQuery = cat.query,
+            catalogExercises = filteredCatalog,
+            selectedCatalogExercise = cat.selected,
+            isLoadingExercises = cat.loading,
+            prefillExerciseName = prefill,
             feedbackMessage = msg
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = WorkoutsUiState()
+        initialValue = WorkoutsUiState(
+            catalogExercises = exerciseCatalogRepository.builtInFrenchExercises,
+            selectedCatalogExercise = exerciseCatalogRepository.builtInFrenchExercises.firstOrNull()
+        )
     )
 
     init {
         refreshKnownExercises()
+        loadCatalogExercises(null)
     }
 
     private fun refreshKnownExercises() {
         viewModelScope.launch {
             knownExercises.value = workoutRepository.getDistinctExerciseNames()
+        }
+    }
+
+    fun selectMuscleFilter(muscle: MuscleGroup?) {
+        selectedMuscleFilter.value = muscle
+        loadCatalogExercises(muscle)
+    }
+
+    fun updateExerciseSearchQuery(query: String) {
+        exerciseSearchQuery.value = query
+    }
+
+    fun selectCatalogExercise(item: ExerciseCatalogItem) {
+        selectedCatalogExercise.value = item
+    }
+
+    private fun loadCatalogExercises(muscle: MuscleGroup?) {
+        viewModelScope.launch {
+            isLoadingExercises.value = true
+            val list = exerciseCatalogRepository.getExercises(muscle)
+            catalogExercises.value = list
+            if (selectedCatalogExercise.value == null ||
+                (muscle != null && muscle !in selectedCatalogExercise.value!!.primaryMuscles)
+            ) {
+                selectedCatalogExercise.value = list.firstOrNull()
+            }
+            isLoadingExercises.value = false
+        }
+    }
+
+    /**
+     * Adds an exercise picked from the wger API / Muscle Diagram straight into today's strength workout
+     * (creating one automatically if none is currently selected).
+     */
+    fun addCatalogExerciseToWorkout(exercise: ExerciseCatalogItem) {
+        viewModelScope.launch {
+            var workoutId = selectedWorkoutId.value
+            val currentWorkouts = uiState.value.workouts
+            if (workoutId == null || currentWorkouts.none { it.id == workoutId }) {
+                val existingTodayStrength = currentWorkouts.firstOrNull {
+                    it.date == today && it.type == WorkoutType.STRENGTH
+                }
+                workoutId = existingTodayStrength?.id ?: workoutRepository.insertWorkout(
+                    WorkoutSession(
+                        date = today,
+                        type = WorkoutType.STRENGTH,
+                        title = "Séance Musculation (${exercise.category})",
+                        durationMinutes = 45,
+                        caloriesBurned = 300,
+                        avgHeartRate = bleHeartRateManager.state.value.currentBpm
+                            ?: uiState.value.todayBiometrics?.avgHeartRate,
+                        source = "MANUAL"
+                    )
+                )
+            }
+            selectedWorkoutId.value = workoutId
+            prefillExerciseName.value = exercise.name
+            loadPreviousPerformanceForExercise(exercise.name, today)
+            feedbackMessage.value = "✓ « ${exercise.name} » prêt dans votre séance (surcharge progressive chargée)"
         }
     }
 
@@ -122,9 +256,10 @@ class WorkoutsViewModel @Inject constructor(
         notes: String
     ) {
         viewModelScope.launch {
-            val today = DateUtils.todayIso()
             val resolvedTitle = title.ifBlank { type.displayName }
-            val resolvedAvgHr = avgHr ?: bleHeartRateManager.state.value.currentBpm
+            val resolvedAvgHr = avgHr
+                ?: bleHeartRateManager.state.value.currentBpm
+                ?: uiState.value.todayBiometrics?.avgHeartRate
             val now = System.currentTimeMillis()
             val start = now - durationMinutes * 60_000L
 
@@ -146,9 +281,8 @@ class WorkoutsViewModel @Inject constructor(
             if (type == WorkoutType.STRENGTH) {
                 selectedWorkoutId.value = id
             }
-            // Schedule smart post-workout hydration bonus reminder (+15 min)
             waterReminderScheduler.schedulePostWorkoutBonusReminder(resolvedTitle, delayMinutes = 15L)
-            feedbackMessage.value = "Séance « $resolvedTitle » enregistrée (+bonus hydratation activé)"
+            feedbackMessage.value = "✓ Séance « $resolvedTitle » enregistrée (+bonus hydratation activé)"
             runCatching { FitBandGlanceWidget().updateAll(context) }
         }
     }
@@ -220,5 +354,13 @@ class WorkoutsViewModel @Inject constructor(
         val sets: List<StrengthSet>,
         val prevPerf: ExercisePreviousPerformance?,
         val exercises: List<String>
+    )
+
+    private data class CatalogBundle(
+        val filter: MuscleGroup?,
+        val query: String,
+        val exercises: List<ExerciseCatalogItem>,
+        val selected: ExerciseCatalogItem?,
+        val loading: Boolean
     )
 }

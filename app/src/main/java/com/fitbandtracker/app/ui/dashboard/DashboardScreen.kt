@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -32,11 +33,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
@@ -58,6 +64,8 @@ fun DashboardScreen(
     viewModel: DashboardViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var showMiFitnessGuide by remember { mutableStateOf(false) }
 
     val healthPermissionLauncher = rememberLauncherForActivityResult(
         contract = PermissionController.createRequestPermissionResultContract()
@@ -70,7 +78,7 @@ fun DashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header + Band 10 Pro Sync Bar
+        // Header + Quick Scanner & Sync
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -84,7 +92,7 @@ fun DashboardScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Band 10 Pro • ${state.todayDate}",
+                        text = "Mi Fitness • Band 10 Pro • ${state.todayDate}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -113,30 +121,122 @@ fun DashboardScreen(
                         enabled = !state.isSyncing
                     ) {
                         if (state.isSyncing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Sync,
-                                contentDescription = "Sync",
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Rounded.Sync, contentDescription = "Sync", modifier = Modifier.size(18.dp))
                         }
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (state.hasHealthPermissions) "Synchro" else "Connecter")
+                        Text(if (state.hasHealthPermissions) "Synchro" else "Lier")
                     }
                 }
             }
+        }
 
-            state.syncStatusMessage?.let { msg ->
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = msg,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+        // Dedicated Mi Fitness <-> Health Connect Bridge Card
+        item {
+            val bio = state.todayBiometrics
+            val hasTodayMiData = (bio?.steps ?: 0) > 0 || bio?.avgHeartRate != null || (bio?.activeCalories ?: 0) > 0
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Watch,
+                                contentDescription = null,
+                                tint = if (hasTodayMiData) EmeraldPrimary else SkySecondary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Liaison Mi Fitness (Band 10 Pro)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when {
+                                        !state.hasHealthPermissions -> "Autorisez Health Connect pour importer Mi Fitness"
+                                        hasTodayMiData -> "Synchronisé via Mi Fitness → Health Connect"
+                                        else -> "Connecté — en attente des données Mi Fitness du jour"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (hasTodayMiData) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        TextButton(onClick = { showMiFitnessGuide = !showMiFitnessGuide }) {
+                            Text(if (showMiFitnessGuide) "Masquer" else "Aide")
+                        }
+                    }
+
+                    state.syncStatusMessage?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (state.isMiFitnessInstalled) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.createMiFitnessIntent()?.let { runCatching { context.startActivity(it) } }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Ouvrir Mi Fitness")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching { context.startActivity(viewModel.createHealthConnectSettingsIntent()) }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Health Connect")
+                        }
+                    }
+
+                    if (showMiFitnessGuide || (!hasTodayMiData && state.hasHealthPermissions)) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                            ),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Comment synchroniser Mi Fitness (pas, BPM, sommeil, séances) :",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "1. Ouvrez Mi Fitness → onglet Profil → Données tierces / Applications connectées → Health Connect → activez tout.",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Text(
+                                    text = "2. Synchronisez votre Band 10 Pro dans Mi Fitness (glissez vers le bas).",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Text(
+                                    text = "3. Revenez ici et appuyez sur « Synchro » : vos BPM, pas, calories actives, sommeil et séances apparaissent automatiquement.",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -217,14 +317,8 @@ fun DashboardScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "Consommé : ${budget.consumedToday} kcal",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = "Brûlé : ${budget.totalBurnedEstimate} kcal",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                        Text(text = "Consommé : ${budget.consumedToday} kcal", style = MaterialTheme.typography.bodyMedium)
+                        Text(text = "Brûlé : ${budget.totalBurnedEstimate} kcal", style = MaterialTheme.typography.bodyMedium)
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -353,7 +447,7 @@ fun DashboardScreen(
                 MetricSummaryCard(
                     title = "Pas du jour",
                     value = "${bio?.steps ?: 0}",
-                    subtitle = "Band 10 Pro",
+                    subtitle = "Mi Fitness",
                     icon = Icons.AutoMirrored.Rounded.DirectionsWalk,
                     accentColor = EmeraldPrimary,
                     modifier = Modifier.weight(1f)
@@ -421,9 +515,7 @@ fun DashboardScreen(
             }
         }
 
-        item {
-            CalorieComparisonTrendChart(points = state.trendPoints)
-        }
+        item { CalorieComparisonTrendChart(points = state.trendPoints) }
 
         item {
             MetricLineTrendChart(

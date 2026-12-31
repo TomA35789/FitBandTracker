@@ -1,6 +1,7 @@
 package com.fitbandtracker.app.ui.dashboard
 
 import android.content.Context
+import android.content.Intent
 import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -48,6 +49,7 @@ data class DashboardUiState(
     val trendPoints: List<DailyTrendPoint> = emptyList(),
     val bleState: BleHeartRateState = BleHeartRateState(),
     val healthConnectAvailability: HealthConnectAvailability = HealthConnectAvailability.AVAILABLE,
+    val isMiFitnessInstalled: Boolean = false,
     val hasHealthPermissions: Boolean = false,
     val isSyncing: Boolean = false,
     val syncStatusMessage: String? = null
@@ -161,6 +163,7 @@ class DashboardViewModel @Inject constructor(
             trendPoints = trendPoints,
             bleState = meta.ble,
             healthConnectAvailability = healthConnectManager.checkAvailability(),
+            isMiFitnessInstalled = healthConnectManager.isMiFitnessInstalled(),
             hasHealthPermissions = meta.hasPerms,
             isSyncing = meta.syncing,
             syncStatusMessage = meta.msg
@@ -169,31 +172,36 @@ class DashboardViewModel @Inject constructor(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DashboardUiState(
-            healthConnectAvailability = healthConnectManager.checkAvailability()
+            healthConnectAvailability = healthConnectManager.checkAvailability(),
+            isMiFitnessInstalled = healthConnectManager.isMiFitnessInstalled()
         )
     )
 
     init {
-        refreshHealthPermissionStatus()
+        refreshHealthPermissionStatus(autoSyncIfGranted = true)
     }
 
     fun selectTrendDays(days: Int) {
         selectedTrendDays.value = days
     }
 
-    fun refreshHealthPermissionStatus() {
+    fun refreshHealthPermissionStatus(autoSyncIfGranted: Boolean = false) {
         viewModelScope.launch {
-            hasHealthPermissions.value = healthConnectManager.hasAllPermissions()
+            val granted = healthConnectManager.hasAnyPermission()
+            hasHealthPermissions.value = granted
+            if (granted && autoSyncIfGranted) {
+                syncBand10Pro()
+            }
         }
     }
 
     fun onHealthPermissionsResult(granted: Set<String>) {
-        val allGranted = granted.containsAll(requiredHealthPermissions)
-        hasHealthPermissions.value = allGranted
-        if (allGranted) {
+        val anyGranted = requiredHealthPermissions.any { it in granted }
+        hasHealthPermissions.value = anyGranted
+        if (anyGranted) {
             syncBand10Pro()
         } else {
-            syncMessage.value = "Autorisez Health Connect pour synchroniser la Band 10 Pro."
+            syncMessage.value = "Autorisez Health Connect pour lire vos données Mi Fitness."
         }
     }
 
@@ -203,14 +211,26 @@ class DashboardViewModel @Inject constructor(
             syncMessage.value = null
             val result = syncBand10ProUseCase(days = 7)
             result.onSuccess { summary ->
-                syncMessage.value = "Band 10 Pro synchronisée (${summary.syncedDays} j, +${summary.newWorkoutsCount} séance(s))"
+                val todaySnap = biometricRepository.getSnapshotForDate(today)
+                val hasData = (todaySnap?.steps ?: 0) > 0 ||
+                    todaySnap?.avgHeartRate != null ||
+                    (todaySnap?.activeCalories ?: 0) > 0
+                syncMessage.value = if (hasData) {
+                    "✓ Mi Fitness synchronisé (${todaySnap?.steps ?: 0} pas • FC ${todaySnap?.avgHeartRate ?: "--"} bpm • +${summary.newWorkoutsCount} séance)"
+                } else {
+                    "Health Connect lié, mais 0 donnée Mi Fitness aujourd'hui : ouvrez Mi Fitness → Profil → Données tierces → Health Connect."
+                }
                 runCatching { FitBandGlanceWidget().updateAll(context) }
             }.onFailure { error ->
-                syncMessage.value = error.localizedMessage ?: "Échec de synchronisation Health Connect"
+                syncMessage.value = error.localizedMessage ?: "Échec de synchronisation Mi Fitness / Health Connect"
             }
             isSyncing.value = false
         }
     }
+
+    fun createMiFitnessIntent(): Intent? = healthConnectManager.createMiFitnessLaunchIntent()
+
+    fun createHealthConnectSettingsIntent(): Intent = healthConnectManager.createHealthConnectSettingsIntent()
 
     fun quickAddWater(amountMl: Int = 250) {
         viewModelScope.launch {

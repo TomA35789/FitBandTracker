@@ -11,12 +11,13 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
 import com.fitbandtracker.app.domain.model.BleHeartRateState
@@ -37,6 +38,7 @@ class BleHeartRateManager @Inject constructor(
         val HEART_RATE_SERVICE_UUID: UUID = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
         val HEART_RATE_MEASUREMENT_UUID: UUID = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb")
         val CLIENT_CHARACTERISTIC_CONFIG_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+        private const val SCAN_TIMEOUT_MS = 15_000L
     }
 
     private val _state = MutableStateFlow(BleHeartRateState())
@@ -47,11 +49,28 @@ class BleHeartRateManager @Inject constructor(
 
     private var bluetoothGatt: BluetoothGatt? = null
     private var activeScanCallback: ScanCallback? = null
-
-    private fun getBluetoothAdapter(): BluetoothAdapter? {
-        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        return manager?.adapter
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val stopScanRunnable = Runnable {
+        if (_state.value.isScanning) {
+            stopScan()
+            if (_discoveredDevices.value.isEmpty()) {
+                _state.update {
+                    it.copy(
+                        statusMessage = "Aucun capteur détecté. Activez « Partage de la FC » dans Mi Fitness ou utilisez la synchro Health Connect."
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(statusMessage = "${_discoveredDevices.value.size} appareil(s) trouvé(s) — appuyez pour connecter")
+                }
+            }
+        }
     }
+
+    private fun getBluetoothManager(): BluetoothManager? =
+        context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+
+    private fun getBluetoothAdapter(): BluetoothAdapter? = getBluetoothManager()?.adapter
 
     fun hasBlePermissions(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -68,15 +87,42 @@ class BleHeartRateManager @Inject constructor(
             _state.update { it.copy(statusMessage = "Permissions Bluetooth BLE manquantes") }
             return
         }
-        val adapter = getBluetoothAdapter()
+        val manager = getBluetoothManager()
+        val adapter = manager?.adapter
         if (adapter == null || !adapter.isEnabled) {
-            _state.update { it.copy(statusMessage = "Activez le Bluetooth pour scanner la Band 10 Pro") }
+            _state.update { it.copy(statusMessage = "Activez le Bluetooth pour rechercher votre Band 10 Pro") }
             return
         }
 
         stopScan()
-        _discoveredDevices.value = emptyList()
-        _state.update { it.copy(isScanning = true, statusMessage = "Recherche capteurs FC (0x180D)...") }
+        val initialDevices = mutableListOf<Pair<String, String>>()
+
+        // 1. Immediately include already-connected GATT devices & bonded wearable devices (crucial for Xiaomi Band!)
+        runCatching {
+            val connected = manager.getConnectedDevices(BluetoothProfile.GATT)
+            connected.forEach { dev ->
+                val name = dev.name ?: "Appareil connecté (${dev.address.takeLast(5)})"
+                if (initialDevices.none { it.second == dev.address }) {
+                    initialDevices.add("$name (Connecté)" to dev.address)
+                }
+            }
+        }
+        runCatching {
+            adapter.bondedDevices.orEmpty().forEach { dev ->
+                val name = dev.name.orEmpty()
+                if (isLikelyWearableName(name) && initialDevices.none { it.second == dev.address }) {
+                    initialDevices.add("$name (Appairé)" to dev.address)
+                }
+            }
+        }
+
+        _discoveredDevices.value = initialDevices
+        _state.update {
+            it.copy(
+                isScanning = true,
+                statusMessage = "Recherche Band 10 Pro / capteurs FC BLE..."
+            )
+        }
 
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) {
@@ -84,11 +130,6 @@ class BleHeartRateManager @Inject constructor(
             return
         }
 
-        val filters = listOf(
-            ScanFilter.Builder()
-                .setServiceUuid(ParcelUuid(HEART_RATE_SERVICE_UUID))
-                .build()
-        )
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
@@ -96,31 +137,65 @@ class BleHeartRateManager @Inject constructor(
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val device = result.device ?: return
-                val name = device.name ?: result.scanRecord?.deviceName ?: "Capteur BLE (${device.address.takeLast(5)})"
-                val entry = name to device.address
-                _discoveredDevices.update { current ->
-                    if (current.any { it.second == device.address }) current else current + entry
+                val rawName = device.name ?: result.scanRecord?.deviceName
+                val hasHrUuid = result.scanRecord?.serviceUuids
+                    ?.contains(ParcelUuid(HEART_RATE_SERVICE_UUID)) == true
+
+                // Skip unnamed noisy BLE beacons unless they advertise Heart Rate Service
+                if (rawName.isNullOrBlank() && !hasHrUuid) return
+
+                val displayName = buildString {
+                    append(rawName?.trim().takeIf { !it.isNullOrBlank() } ?: "Capteur FC")
+                    if (hasHrUuid) append(" • FC")
                 }
-                if (name.contains("Band 10", ignoreCase = true) || name.contains("Band", ignoreCase = true)) {
-                    stopScan()
-                    connectToAddress(device.address)
+
+                _discoveredDevices.update { current ->
+                    if (current.any { it.second == device.address }) {
+                        current
+                    } else {
+                        val updated = current + (displayName to device.address)
+                        updated.sortedByDescending { (n, _) ->
+                            when {
+                                n.contains("• FC") -> 3
+                                isLikelyWearableName(n) -> 2
+                                else -> 1
+                            }
+                        }
+                    }
                 }
             }
 
             override fun onScanFailed(errorCode: Int) {
+                mainHandler.removeCallbacks(stopScanRunnable)
                 _state.update { it.copy(isScanning = false, statusMessage = "Échec du scan BLE (code $errorCode)") }
             }
         }
+
         activeScanCallback = callback
         try {
-            scanner.startScan(filters, settings, callback)
+            // Unfiltered BLE scan so Xiaomi Band 10 Pro is found even when 0x180D isn't in adv packets
+            scanner.startScan(null, settings, callback)
+            mainHandler.postDelayed(stopScanRunnable, SCAN_TIMEOUT_MS)
         } catch (e: Exception) {
             _state.update { it.copy(isScanning = false, statusMessage = "Erreur BLE : ${e.localizedMessage}") }
         }
     }
 
+    private fun isLikelyWearableName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.contains("band") ||
+            lower.contains("xiaomi") ||
+            lower.contains("mi ") ||
+            lower.contains("smart") ||
+            lower.contains("watch") ||
+            lower.contains("polar") ||
+            lower.contains("garmin") ||
+            lower.contains("hr")
+    }
+
     @SuppressLint("MissingPermission")
     fun stopScan() {
+        mainHandler.removeCallbacks(stopScanRunnable)
         val callback = activeScanCallback ?: return
         activeScanCallback = null
         try {
@@ -152,7 +227,7 @@ class BleHeartRateManager @Inject constructor(
             it.copy(
                 deviceName = name,
                 deviceAddress = address,
-                statusMessage = "Connexion à $name..."
+                statusMessage = "Connexion GATT à $name..."
             )
         }
 
@@ -183,7 +258,7 @@ class BleHeartRateManager @Inject constructor(
                 _state.update {
                     it.copy(
                         isConnected = true,
-                        statusMessage = "Connecté — découverte du service FC..."
+                        statusMessage = "Connecté — recherche du service FC (0x180D)..."
                     )
                 }
                 gatt.discoverServices()
@@ -201,13 +276,17 @@ class BleHeartRateManager @Inject constructor(
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                _state.update { it.copy(statusMessage = "Service FC introuvable") }
+                _state.update { it.copy(statusMessage = "Échec découverte services GATT") }
                 return
             }
             val hrService = gatt.getService(HEART_RATE_SERVICE_UUID)
             val hrCharacteristic = hrService?.getCharacteristic(HEART_RATE_MEASUREMENT_UUID)
             if (hrCharacteristic == null) {
-                _state.update { it.copy(statusMessage = "Profil 0x180D non exposé par l'appareil") }
+                _state.update {
+                    it.copy(
+                        statusMessage = "Profil FC (0x180D) inactif sur la montre : activez « Partage de la fréquence cardiaque » dans Mi Fitness → Appareil → Fréquence cardiaque."
+                    )
+                }
                 return
             }
 
@@ -223,7 +302,7 @@ class BleHeartRateManager @Inject constructor(
                     gatt.writeDescriptor(cccd)
                 }
             }
-            _state.update { it.copy(statusMessage = "FC en direct active (0x180D)") }
+            _state.update { it.copy(statusMessage = "FC en direct active — en attente des battements...") }
         }
 
         override fun onCharacteristicChanged(
@@ -233,7 +312,7 @@ class BleHeartRateManager @Inject constructor(
         ) {
             if (characteristic.uuid == HEART_RATE_MEASUREMENT_UUID) {
                 parseHeartRateValue(value)?.let { bpm ->
-                    _state.update { it.copy(currentBpm = bpm, statusMessage = "FC temps réel : $bpm bpm") }
+                    _state.update { it.copy(currentBpm = bpm, statusMessage = "FC en direct : $bpm bpm") }
                 }
             }
         }
@@ -249,7 +328,7 @@ class BleHeartRateManager @Inject constructor(
             ) {
                 val data = characteristic.value ?: return
                 parseHeartRateValue(data)?.let { bpm ->
-                    _state.update { it.copy(currentBpm = bpm, statusMessage = "FC temps réel : $bpm bpm") }
+                    _state.update { it.copy(currentBpm = bpm, statusMessage = "FC en direct : $bpm bpm") }
                 }
             }
         }

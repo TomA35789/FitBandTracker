@@ -1,6 +1,7 @@
 package com.fitbandtracker.app.data.health
 
 import android.content.Context
+import android.content.Intent
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
@@ -31,13 +32,18 @@ enum class HealthConnectAvailability {
 
 data class HealthConnectSyncPayload(
     val snapshots: List<BiometricSnapshot>,
-    val workouts: List<WorkoutSession>
+    val workouts: List<WorkoutSession>,
+    val latestHeartRateBpm: Int? = null
 )
 
 @Singleton
 class HealthConnectManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    companion object {
+        private val MI_FITNESS_PACKAGES = listOf("com.mi.health", "com.xiaomi.wearable")
+    }
+
     val requiredPermissions: Set<String> = setOf(
         HealthPermission.getReadPermission(HeartRateRecord::class),
         HealthPermission.getReadPermission(RestingHeartRateRecord::class),
@@ -56,6 +62,28 @@ class HealthConnectManager @Inject constructor(
         }
     }
 
+    fun isMiFitnessInstalled(): Boolean =
+        MI_FITNESS_PACKAGES.any { pkg ->
+            context.packageManager.getLaunchIntentForPackage(pkg) != null
+        }
+
+    fun createMiFitnessLaunchIntent(): Intent? {
+        for (pkg in MI_FITNESS_PACKAGES) {
+            val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return intent
+            }
+        }
+        return null
+    }
+
+    fun createHealthConnectSettingsIntent(): Intent {
+        return Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
     private fun getClientOrNull(): HealthConnectClient? {
         return if (checkAvailability() == HealthConnectAvailability.AVAILABLE) {
             HealthConnectClient.getOrCreate(context)
@@ -64,23 +92,40 @@ class HealthConnectManager @Inject constructor(
         }
     }
 
+    suspend fun getGrantedPermissions(): Set<String> {
+        val client = getClientOrNull() ?: return emptySet()
+        return runCatching { client.permissionController.getGrantedPermissions() }
+            .getOrDefault(emptySet())
+    }
+
     suspend fun hasAllPermissions(): Boolean {
-        val client = getClientOrNull() ?: return false
-        return try {
-            val granted = client.permissionController.getGrantedPermissions()
-            granted.containsAll(requiredPermissions)
-        } catch (_: Exception) {
-            false
-        }
+        val granted = getGrantedPermissions()
+        return granted.containsAll(requiredPermissions)
+    }
+
+    suspend fun hasAnyPermission(): Boolean {
+        val granted = getGrantedPermissions()
+        return requiredPermissions.any { it in granted }
     }
 
     suspend fun readRecentDays(days: Long = 7): Result<HealthConnectSyncPayload> {
         val client = getClientOrNull()
             ?: return Result.failure(IllegalStateException("Health Connect indisponible sur cet appareil."))
 
-        if (!hasAllPermissions()) {
-            return Result.failure(SecurityException("Permissions Health Connect requises pour synchroniser la Band 10 Pro."))
+        val granted = getGrantedPermissions()
+        if (requiredPermissions.none { it in granted }) {
+            return Result.failure(
+                SecurityException("Autorisez Health Connect pour importer vos données Mi Fitness (Band 10 Pro).")
+            )
         }
+
+        val canReadSteps = HealthPermission.getReadPermission(StepsRecord::class) in granted
+        val canReadActiveCal = HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class) in granted
+        val canReadTotalCal = HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class) in granted
+        val canReadHr = HealthPermission.getReadPermission(HeartRateRecord::class) in granted
+        val canReadRhr = HealthPermission.getReadPermission(RestingHeartRateRecord::class) in granted
+        val canReadSleep = HealthPermission.getReadPermission(SleepSessionRecord::class) in granted
+        val canReadExercise = HealthPermission.getReadPermission(ExerciseSessionRecord::class) in granted
 
         return runCatching {
             val zone = ZoneId.systemDefault()
@@ -90,6 +135,7 @@ class HealthConnectManager @Inject constructor(
 
             val snapshots = mutableListOf<BiometricSnapshot>()
             val allWorkouts = mutableListOf<WorkoutSession>()
+            var latestHrSample: Pair<Long, Int>? = null
 
             for (offset in 0 until days) {
                 val date = startDay.plusDays(offset)
@@ -98,92 +144,144 @@ class HealthConnectManager @Inject constructor(
                 val sleepStart = date.minusDays(1).atTime(18, 0).atZone(zone).toInstant()
                 val sleepEnd = date.atTime(15, 0).atZone(zone).toInstant()
 
-                val stepsRecords = client.readRecords(
-                    ReadRecordsRequest(StepsRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
-                ).records
-                val stepsTotal = stepsRecords.sumOf { it.count }.toInt()
+                val stepsTotal = if (canReadSteps) {
+                    runCatching {
+                        client.readRecords(
+                            ReadRecordsRequest(StepsRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
+                        ).records.sumOf { it.count }.toInt()
+                    }.getOrDefault(0)
+                } else 0
 
-                val activeCalRecords = client.readRecords(
-                    ReadRecordsRequest(ActiveCaloriesBurnedRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
-                ).records
-                val activeCal = activeCalRecords.sumOf { it.energy.inKilocalories }.roundToInt()
+                val activeCal = if (canReadActiveCal) {
+                    runCatching {
+                        client.readRecords(
+                            ReadRecordsRequest(ActiveCaloriesBurnedRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
+                        ).records.sumOf { it.energy.inKilocalories }.roundToInt()
+                    }.getOrDefault(0)
+                } else 0
 
-                val totalCalRecords = client.readRecords(
-                    ReadRecordsRequest(TotalCaloriesBurnedRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
-                ).records
-                val totalCal = totalCalRecords.sumOf { it.energy.inKilocalories }.roundToInt()
+                val totalCal = if (canReadTotalCal) {
+                    runCatching {
+                        client.readRecords(
+                            ReadRecordsRequest(TotalCaloriesBurnedRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
+                        ).records.sumOf { it.energy.inKilocalories }.roundToInt()
+                    }.getOrDefault(0)
+                } else 0
 
-                val hrRecords = client.readRecords(
-                    ReadRecordsRequest(HeartRateRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
-                ).records
-                val hrSamples = hrRecords.flatMap { it.samples }.map { it.beatsPerMinute.toInt() }
-                val avgHr = if (hrSamples.isNotEmpty()) hrSamples.average().roundToInt() else null
-                val maxHr = hrSamples.maxOrNull()
+                val hrSamplesWithTime = if (canReadHr) {
+                    runCatching {
+                        client.readRecords(
+                            ReadRecordsRequest(HeartRateRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
+                        ).records.flatMap { it.samples }
+                    }.getOrDefault(emptyList())
+                } else emptyList()
 
-                val rhrRecords = client.readRecords(
-                    ReadRecordsRequest(RestingHeartRateRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
-                ).records
-                val restingHr = rhrRecords.map { it.beatsPerMinute.toInt() }
-                    .takeIf { it.isNotEmpty() }
-                    ?.average()
-                    ?.roundToInt()
+                val hrValues = hrSamplesWithTime.map { it.beatsPerMinute.toInt() }.filter { it in 30..230 }
+                val avgHr = hrValues.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
+                val maxHr = hrValues.maxOrNull()
 
-                val sleepRecords = client.readRecords(
-                    ReadRecordsRequest(SleepSessionRecord::class, TimeRangeFilter.between(sleepStart, sleepEnd))
-                ).records
+                hrSamplesWithTime.maxByOrNull { it.time }?.let { sample ->
+                    val ts = sample.time.toEpochMilli()
+                    val bpm = sample.beatsPerMinute.toInt()
+                    if (bpm in 30..230 && (latestHrSample == null || ts > latestHrSample!!.first)) {
+                        latestHrSample = ts to bpm
+                    }
+                }
+
+                // Read explicit Resting HR, or estimate from 10th percentile of Mi Fitness HR samples
+                val explicitRhr = if (canReadRhr) {
+                    runCatching {
+                        client.readRecords(
+                            ReadRecordsRequest(RestingHeartRateRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
+                        ).records.map { it.beatsPerMinute.toInt() }
+                            .filter { it in 30..130 }
+                            .takeIf { it.isNotEmpty() }
+                            ?.average()
+                            ?.roundToInt()
+                    }.getOrNull()
+                } else null
+
+                val restingHr = explicitRhr ?: hrValues.takeIf { it.size >= 5 }?.sorted()?.let { sorted ->
+                    sorted[(sorted.size * 0.10).toInt().coerceIn(0, sorted.lastIndex)]
+                }
+
                 var sleepTotalMin = 0
                 var deepMin = 0
                 var remMin = 0
-                sleepRecords.forEach { session ->
-                    sleepTotalMin += Duration.between(session.startTime, session.endTime).toMinutes().toInt().coerceAtLeast(0)
-                    session.stages.forEach { stage ->
-                        val dur = Duration.between(stage.startTime, stage.endTime).toMinutes().toInt().coerceAtLeast(0)
-                        when (stage.stage) {
-                            SleepSessionRecord.STAGE_TYPE_DEEP -> deepMin += dur
-                            SleepSessionRecord.STAGE_TYPE_REM -> remMin += dur
+                if (canReadSleep) {
+                    runCatching {
+                        val sleepRecords = client.readRecords(
+                            ReadRecordsRequest(SleepSessionRecord::class, TimeRangeFilter.between(sleepStart, sleepEnd))
+                        ).records
+                        sleepRecords.forEach { session ->
+                            sleepTotalMin += Duration.between(session.startTime, session.endTime)
+                                .toMinutes().toInt().coerceAtLeast(0)
+                            session.stages.forEach { stage ->
+                                val dur = Duration.between(stage.startTime, stage.endTime)
+                                    .toMinutes().toInt().coerceAtLeast(0)
+                                when (stage.stage) {
+                                    SleepSessionRecord.STAGE_TYPE_DEEP -> deepMin += dur
+                                    SleepSessionRecord.STAGE_TYPE_REM -> remMin += dur
+                                }
+                            }
                         }
                     }
                 }
 
-                val exerciseRecords = client.readRecords(
-                    ReadRecordsRequest(ExerciseSessionRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
-                ).records
+                if (canReadExercise) {
+                    runCatching {
+                        val exerciseRecords = client.readRecords(
+                            ReadRecordsRequest(ExerciseSessionRecord::class, TimeRangeFilter.between(dayStart, dayEnd))
+                        ).records
 
-                exerciseRecords.forEach { ex ->
-                    val durationMin = Duration.between(ex.startTime, ex.endTime).toMinutes().toInt().coerceAtLeast(1)
-                    val exActiveKcal = client.readRecords(
-                        ReadRecordsRequest(
-                            ActiveCaloriesBurnedRecord::class,
-                            TimeRangeFilter.between(ex.startTime, ex.endTime)
-                        )
-                    ).records.sumOf { it.energy.inKilocalories }.roundToInt()
+                        exerciseRecords.forEach { ex ->
+                            val durationMin = Duration.between(ex.startTime, ex.endTime)
+                                .toMinutes().toInt().coerceAtLeast(1)
 
-                    val exHrSamples = client.readRecords(
-                        ReadRecordsRequest(
-                            HeartRateRecord::class,
-                            TimeRangeFilter.between(ex.startTime, ex.endTime)
-                        )
-                    ).records.flatMap { it.samples }.map { it.beatsPerMinute.toInt() }
+                            val exActiveKcal = if (canReadActiveCal) {
+                                runCatching {
+                                    client.readRecords(
+                                        ReadRecordsRequest(
+                                            ActiveCaloriesBurnedRecord::class,
+                                            TimeRangeFilter.between(ex.startTime, ex.endTime)
+                                        )
+                                    ).records.sumOf { it.energy.inKilocalories }.roundToInt()
+                                }.getOrDefault(0)
+                            } else 0
 
-                    val workoutType = mapExerciseType(ex.exerciseType)
-                    val estimatedKcal = if (exActiveKcal > 0) exActiveKcal else durationMin * 7
+                            val exHrSamples = if (canReadHr) {
+                                runCatching {
+                                    client.readRecords(
+                                        ReadRecordsRequest(
+                                            HeartRateRecord::class,
+                                            TimeRangeFilter.between(ex.startTime, ex.endTime)
+                                        )
+                                    ).records.flatMap { it.samples }.map { it.beatsPerMinute.toInt() }
+                                }.getOrDefault(emptyList())
+                            } else emptyList()
 
-                    allWorkouts.add(
-                        WorkoutSession(
-                            date = date.toString(),
-                            type = workoutType,
-                            title = ex.title?.takeIf { it.isNotBlank() } ?: "${workoutType.displayName} (Band 10 Pro)",
-                            durationMinutes = durationMin,
-                            caloriesBurned = estimatedKcal,
-                            avgHeartRate = exHrSamples.takeIf { it.isNotEmpty() }?.average()?.roundToInt(),
-                            maxHeartRate = exHrSamples.maxOrNull(),
-                            notes = ex.notes.orEmpty(),
-                            source = "HEALTH_CONNECT",
-                            externalId = ex.metadata.id,
-                            startTimeMillis = ex.startTime.toEpochMilli(),
-                            endTimeMillis = ex.endTime.toEpochMilli()
-                        )
-                    )
+                            val workoutType = mapExerciseType(ex.exerciseType)
+                            val estimatedKcal = if (exActiveKcal > 0) exActiveKcal else durationMin * 7
+
+                            allWorkouts.add(
+                                WorkoutSession(
+                                    date = date.toString(),
+                                    type = workoutType,
+                                    title = ex.title?.takeIf { it.isNotBlank() }
+                                        ?: "${workoutType.displayName} (Mi Fitness)",
+                                    durationMinutes = durationMin,
+                                    caloriesBurned = estimatedKcal,
+                                    avgHeartRate = exHrSamples.takeIf { it.isNotEmpty() }?.average()?.roundToInt(),
+                                    maxHeartRate = exHrSamples.maxOrNull(),
+                                    notes = ex.notes.orEmpty(),
+                                    source = "MI_FITNESS",
+                                    externalId = ex.metadata.id,
+                                    startTimeMillis = ex.startTime.toEpochMilli(),
+                                    endTimeMillis = ex.endTime.toEpochMilli()
+                                )
+                            )
+                        }
+                    }
                 }
 
                 snapshots.add(
@@ -203,7 +301,11 @@ class HealthConnectManager @Inject constructor(
                 )
             }
 
-            HealthConnectSyncPayload(snapshots = snapshots, workouts = allWorkouts)
+            HealthConnectSyncPayload(
+                snapshots = snapshots,
+                workouts = allWorkouts,
+                latestHeartRateBpm = latestHrSample?.second
+            )
         }
     }
 

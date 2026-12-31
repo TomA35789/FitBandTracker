@@ -1,6 +1,7 @@
 package com.fitbandtracker.app.di
 
 import com.fitbandtracker.app.data.remote.OpenFoodFactsApi
+import com.fitbandtracker.app.data.remote.WgerExerciseApi
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -35,13 +36,13 @@ object NetworkModule {
         return OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val request = chain.request().newBuilder()
-                    .header("User-Agent", "FitBandTracker/1.0 (Android; contact@fitbandtracker.app)")
+                    .header("User-Agent", "FitBandTracker/1.1 (Android; contact@fitbandtracker.app)")
                     .build()
                 chain.proceed(request)
             }
             .addInterceptor(logging)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .build()
     }
 
@@ -50,10 +51,22 @@ object NetworkModule {
     fun provideOpenFoodFactsApi(client: OkHttpClient, json: Json): OpenFoodFactsApi {
         val contentType = "application/json".toMediaType()
         return Retrofit.Builder()
-            .baseUrl("https://world.openfoodfacts.org/")
+            .baseUrl("https://fr.openfoodfacts.org/")
             .client(client)
             .addConverterFactory(json.asConverterFactory(contentType))
             .build()
             .create(OpenFoodFactsApi::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideWgerExerciseApi(client: OkHttpClient, json: Json): WgerExerciseApi {
+        val contentType = "application/json".toMediaType()
+        return Retrofit.Builder()
+            .baseUrl("https://wger.de/api/v2/")
+            .client(client)
+            .addConverterFactory(json.asConverterFactory(contentType))
+            .build()
+            .create(WgerExerciseApi::class.java)
     }
 }
