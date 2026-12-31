@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FitBandTracker</string>
+    <string name="widget_description">Suivi rapide des calories restantes, hydratation (+250 ml) et scanner code-barres.</string>
+</resources>
