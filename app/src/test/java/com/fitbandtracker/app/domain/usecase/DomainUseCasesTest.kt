@@ -1,12 +1,15 @@
 package com.fitbandtracker.app.domain.usecase
 
+import com.fitbandtracker.app.data.remote.dto.OffNutrimentsDto
 import com.fitbandtracker.app.domain.model.BiometricSnapshot
 import com.fitbandtracker.app.domain.model.FoodEntry
 import com.fitbandtracker.app.domain.model.MealType
 import com.fitbandtracker.app.domain.model.UserSettings
 import com.fitbandtracker.app.domain.model.WorkoutSession
 import com.fitbandtracker.app.domain.model.WorkoutType
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,7 +22,7 @@ class DomainUseCasesTest {
         val workouts = listOf(
             WorkoutSession(
                 date = "2026-12-31",
-                type = WorkoutType.RUNNING, // 350 ml per 30 min
+                type = WorkoutType.RUNNING,
                 title = "Run 60m",
                 durationMinutes = 60,
                 caloriesBurned = 600
@@ -71,5 +74,24 @@ class DomainUseCasesTest {
         val budget = useCase(settings, today, foods, snapshots, emptyList())
         assertEquals(2100, budget.dynamicDailyBudget)
         assertEquals(1300, budget.remainingToday)
+    }
+
+    @Test
+    fun flexibleDoubleSerializerHandlesStringsEmptyAndNumbers() {
+        val json = Json { ignoreUnknownKeys = true; isLenient = true }
+        val payload = """{"energy-kcal_100g":"","proteins_100g":"21,5","carbohydrates_100g":12.3,"fat_100g":null}"""
+        val parsed = json.decodeFromString<OffNutrimentsDto>(payload)
+        assertNull(parsed.energyKcal100g)
+        assertEquals(21.5, parsed.proteins100g!!, 0.001)
+        assertEquals(12.3, parsed.carbohydrates100g!!, 0.001)
+        assertNull(parsed.fat100g)
+    }
+
+    @Test
+    fun relativeTimeFormatsCorrectlyInFrench() {
+        val now = 1_700_000_000_000L
+        assertEquals("À l'instant", FormatUtils.formatRelativeTime(now - 20_000L, now))
+        assertEquals("Il y a 5 min", FormatUtils.formatRelativeTime(now - 5 * 60_000L, now))
+        assertEquals("Il y a 2h15", FormatUtils.formatRelativeTime(now - 135 * 60_000L, now))
     }
 }

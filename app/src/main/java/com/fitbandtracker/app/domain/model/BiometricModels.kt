@@ -6,8 +6,13 @@ data class BiometricSnapshot(
     val activeCalories: Int = 0,
     val totalCalories: Int = 0,
     val avgHeartRate: Int? = null,
+    val minHeartRate: Int? = null,
     val restingHeartRate: Int? = null,
     val maxHeartRate: Int? = null,
+    val latestHeartRateBpm: Int? = null,
+    val latestHeartRateTimeMillis: Long? = null,
+    val heartRateSamplesCount24h: Int = 0,
+    val heartRateSparkline: List<Int> = emptyList(),
     val sleepDurationMinutes: Int = 0,
     val deepSleepMinutes: Int = 0,
     val remSleepMinutes: Int = 0,
@@ -42,7 +47,8 @@ data class DailyTrendPoint(
     val caloriesBurned: Int,
     val steps: Int,
     val waterMl: Int,
-    val restingHeartRate: Int?
+    val restingHeartRate: Int?,
+    val avgHeartRate: Int? = null
 )
 
 data class BleHeartRateState(

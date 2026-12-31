@@ -6,8 +6,13 @@ import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fitbandtracker.app.data.export.MonthlyReportExporter
+import com.fitbandtracker.app.data.health.HealthConnectDiagnostics
+import com.fitbandtracker.app.data.health.HealthConnectManager
 import com.fitbandtracker.app.domain.model.UserSettings
+import com.fitbandtracker.app.domain.repository.BiometricRepository
 import com.fitbandtracker.app.domain.repository.SettingsRepository
+import com.fitbandtracker.app.domain.usecase.DateUtils
+import com.fitbandtracker.app.domain.usecase.SyncBand10ProUseCase
 import com.fitbandtracker.app.widget.FitBandGlanceWidget
 import com.fitbandtracker.app.worker.WaterReminderScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -22,7 +27,9 @@ import javax.inject.Inject
 
 data class SettingsUiState(
     val settings: UserSettings = UserSettings(),
+    val diagnostics: HealthConnectDiagnostics = HealthConnectDiagnostics(),
     val statusMessage: String? = null,
+    val isSyncing: Boolean = false,
     val isExporting: Boolean = false
 )
 
@@ -30,24 +37,86 @@ data class SettingsUiState(
 class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settingsRepository: SettingsRepository,
+    private val biometricRepository: BiometricRepository,
+    private val healthConnectManager: HealthConnectManager,
+    private val syncBand10ProUseCase: SyncBand10ProUseCase,
     private val waterReminderScheduler: WaterReminderScheduler,
     private val monthlyReportExporter: MonthlyReportExporter
 ) : ViewModel() {
 
+    private val today = DateUtils.todayIso()
+    private val diagnostics = MutableStateFlow(HealthConnectDiagnostics())
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val isSyncing = MutableStateFlow(false)
     private val isExporting = MutableStateFlow(false)
+
+    val requiredHealthPermissions: Set<String>
+        get() = healthConnectManager.requiredPermissions
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.observeSettings(),
+        diagnostics,
         statusMessage,
+        isSyncing,
         isExporting
-    ) { settings, msg, exporting ->
-        SettingsUiState(settings = settings, statusMessage = msg, isExporting = exporting)
+    ) { settings, diag, msg, syncing, exporting ->
+        SettingsUiState(
+            settings = settings,
+            diagnostics = diag,
+            statusMessage = msg,
+            isSyncing = syncing,
+            isExporting = exporting
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = SettingsUiState()
     )
+
+    init {
+        refreshDiagnostics()
+    }
+
+    fun refreshDiagnostics() {
+        viewModelScope.launch {
+            val todaySnap = biometricRepository.getSnapshotForDate(today)
+            diagnostics.value = healthConnectManager.collectDiagnostics(todaySnap)
+        }
+    }
+
+    fun onHealthPermissionsResult(granted: Set<String>) {
+        if (requiredHealthPermissions.any { it in granted }) {
+            syncNow()
+        } else {
+            refreshDiagnostics()
+            statusMessage.value = "Autorisez les permissions Health Connect pour importer Mi Fitness."
+        }
+    }
+
+    fun syncNow() {
+        viewModelScope.launch {
+            isSyncing.value = true
+            statusMessage.value = null
+            syncBand10ProUseCase(days = 7)
+                .onSuccess { summary ->
+                    refreshDiagnostics()
+                    statusMessage.value = if (summary.heartRateSamples24h > 0) {
+                        "✓ Synchronisé : ${summary.heartRateSamples24h} mesures BPM sur 24h (dernier : ${summary.latestHeartRateBpm ?: "--"} bpm)."
+                    } else {
+                        "Synchronisé, mais 0 mesure BPM trouvée sur 24h dans Health Connect : vérifiez l'écriture FC dans Mi Fitness → Données tierces → Health Connect."
+                    }
+                }
+                .onFailure { err ->
+                    refreshDiagnostics()
+                    statusMessage.value = err.localizedMessage ?: "Échec de synchronisation Health Connect."
+                }
+            isSyncing.value = false
+        }
+    }
+
+    fun createMiFitnessIntent(): Intent? = healthConnectManager.createMiFitnessLaunchIntent()
+
+    fun createHealthConnectSettingsIntent(): Intent = healthConnectManager.createHealthConnectSettingsIntent()
 
     fun saveSettings(updated: UserSettings) {
         viewModelScope.launch {
@@ -57,7 +126,7 @@ class SettingsViewModel @Inject constructor(
                 intervalMinutes = updated.reminderIntervalMinutes
             )
             runCatching { FitBandGlanceWidget().updateAll(context) }
-            statusMessage.value = "Paramètres enregistrés."
+            statusMessage.value = "✓ Paramètres enregistrés."
         }
     }
 

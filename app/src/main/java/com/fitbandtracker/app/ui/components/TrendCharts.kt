@@ -1,6 +1,7 @@
 package com.fitbandtracker.app.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,16 +9,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -25,115 +30,135 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fitbandtracker.app.domain.model.DailyTrendPoint
+import com.fitbandtracker.app.domain.usecase.FormatUtils
 import com.fitbandtracker.app.ui.theme.AmberAccent
+import com.fitbandtracker.app.ui.theme.CoralError
 import com.fitbandtracker.app.ui.theme.EmeraldPrimary
 import com.fitbandtracker.app.ui.theme.SkySecondary
 
+enum class TrendMetric(val label: String, val unit: String) {
+    CALORIES("Calories", "kcal"),
+    STEPS("Pas", "pas"),
+    WATER("Eau", "ml"),
+    BPM("BPM", "bpm")
+}
+
 @Composable
-fun CalorieComparisonTrendChart(
+fun CompactTrendsCard(
     points: List<DailyTrendPoint>,
+    selectedDays: Int,
+    selectedMetric: TrendMetric,
+    onSelectDays: (Int) -> Unit,
+    onSelectMetric: (TrendMetric) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "Tendance Calorique (Consommé vs Brûlé)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = "● Consommé",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = EmeraldPrimary
+                    text = "Tendances",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
                 )
-                Text(
-                    text = "● Brûlé (BMR + Band)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = AmberAccent
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = selectedDays == 7,
+                        onClick = { onSelectDays(7) },
+                        label = { Text("7 j") }
+                    )
+                    FilterChip(
+                        selected = selectedDays == 30,
+                        onClick = { onSelectDays(30) },
+                        label = { Text("30 j") }
+                    )
+                }
             }
-            Spacer(modifier = Modifier.height(12.dp))
 
-            if (points.isEmpty()) {
-                Text(
-                    text = "Aucune donnée sur la période.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                val maxVal = points.maxOf { maxOf(it.caloriesConsumed, it.caloriesBurned) }
-                    .coerceAtLeast(2000)
-                    .toFloat()
-                val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+            Spacer(modifier = Modifier.height(6.dp))
 
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(150.dp)
-                ) {
-                    val chartHeight = size.height
-                    val chartWidth = size.width
-                    val count = points.size
-                    val slotWidth = chartWidth / count.coerceAtLeast(1)
-                    val barWidth = (slotWidth * 0.32f).coerceIn(3f, 22f)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TrendMetric.entries.forEach { metric ->
+                    FilterChip(
+                        selected = selectedMetric == metric,
+                        onClick = { onSelectMetric(metric) },
+                        label = { Text(metric.label) }
+                    )
+                }
+            }
 
-                    // Horizontal guide lines
-                    for (i in 1..3) {
-                        val y = chartHeight * (i / 4f)
-                        drawLine(
-                            color = gridColor,
-                            start = Offset(0f, y),
-                            end = Offset(chartWidth, y),
-                            strokeWidth = 1f
+            Spacer(modifier = Modifier.height(14.dp))
+
+            when (selectedMetric) {
+                TrendMetric.CALORIES -> {
+                    val avgIn = if (points.isNotEmpty()) points.map { it.caloriesConsumed }.average().toInt() else 0
+                    val avgOut = if (points.isNotEmpty()) points.map { it.caloriesBurned }.average().toInt() else 0
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "● Moy. consommé : ${FormatUtils.formatInt(avgIn)} kcal",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = EmeraldPrimary
+                        )
+                        Text(
+                            text = "● Brûlé : ${FormatUtils.formatInt(avgOut)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AmberAccent
                         )
                     }
-
-                    points.forEachIndexed { index, pt ->
-                        val centerX = index * slotWidth + slotWidth / 2f
-                        val inHeight = (pt.caloriesConsumed / maxVal).coerceIn(0f, 1f) * chartHeight
-                        val outHeight = (pt.caloriesBurned / maxVal).coerceIn(0f, 1f) * chartHeight
-
-                        drawRoundRect(
-                            color = EmeraldPrimary,
-                            topLeft = Offset(centerX - barWidth - 1f, chartHeight - inHeight),
-                            size = Size(barWidth, inHeight),
-                            cornerRadius = CornerRadius(4f, 4f)
-                        )
-                        drawRoundRect(
-                            color = AmberAccent,
-                            topLeft = Offset(centerX + 1f, chartHeight - outHeight),
-                            size = Size(barWidth, outHeight),
-                            cornerRadius = CornerRadius(4f, 4f)
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    CalorieBarsCanvas(points = points)
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                TrendMetric.STEPS -> {
+                    val vals = points.map { it.label to it.steps }
+                    SingleMetricLineCanvas(vals, "pas", EmeraldPrimary)
+                }
+
+                TrendMetric.WATER -> {
+                    val vals = points.map { it.label to it.waterMl }
+                    SingleMetricLineCanvas(vals, "ml", SkySecondary)
+                }
+
+                TrendMetric.BPM -> {
+                    val vals = points.map { it.label to (it.avgHeartRate ?: it.restingHeartRate ?: 0) }
+                    SingleMetricLineCanvas(vals, "bpm", CoralError)
+                }
+            }
+
+            if (points.size >= 2) {
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
                         text = points.first().label,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (points.size > 2) {
-                        Text(
-                            text = points[points.size / 2].label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = points[points.size / 2].label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Text(
                         text = points.last().label,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -143,102 +168,108 @@ fun CalorieComparisonTrendChart(
 }
 
 @Composable
-fun MetricLineTrendChart(
-    title: String,
-    unit: String,
-    values: List<Pair<String, Int>>,
-    lineColor: Color = SkySecondary,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+private fun CalorieBarsCanvas(points: List<DailyTrendPoint>) {
+    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+    val maxVal = points.maxOfOrNull { maxOf(it.caloriesConsumed, it.caloriesBurned) }
+        ?.coerceAtLeast(1800)?.toFloat() ?: 2000f
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(132.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            val avg = if (values.isNotEmpty()) values.map { it.second }.average().toInt() else 0
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Moy. $avg $unit",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = lineColor,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
+        val h = size.height
+        val w = size.width
+        for (i in 1..2) {
+            val y = h * (i / 3f)
+            drawLine(gridColor, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
+        }
+        if (points.isEmpty()) return@Canvas
+        val slot = w / points.size
+        val barW = (slot * 0.30f).coerceIn(3f, 18f)
+        points.forEachIndexed { idx, pt ->
+            val cx = idx * slot + slot / 2f
+            val inH = (pt.caloriesConsumed / maxVal).coerceIn(0f, 1f) * h
+            val outH = (pt.caloriesBurned / maxVal).coerceIn(0f, 1f) * h
+            drawRoundRect(
+                color = EmeraldPrimary,
+                topLeft = Offset(cx - barW - 1.5f, h - inH),
+                size = Size(barW, inH),
+                cornerRadius = CornerRadius(6f, 6f)
+            )
+            drawRoundRect(
+                color = AmberAccent.copy(alpha = 0.85f),
+                topLeft = Offset(cx + 1.5f, h - outH),
+                size = Size(barW, outH),
+                cornerRadius = CornerRadius(6f, 6f)
+            )
+        }
+    }
+}
 
-            if (values.size < 2) {
-                Text(
-                    text = "Données insuffisantes pour la courbe.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+@Composable
+private fun SingleMetricLineCanvas(
+    values: List<Pair<String, Int>>,
+    unit: String,
+    color: Color
+) {
+    val nonZero = values.map { it.second }.filter { it > 0 }
+    val avg = if (nonZero.isNotEmpty()) nonZero.average().toInt() else 0
+    Text(
+        text = "Moyenne sur la période : ${FormatUtils.formatInt(avg)} $unit",
+        style = MaterialTheme.typography.labelMedium,
+        color = color,
+        fontWeight = FontWeight.SemiBold
+    )
+    Spacer(modifier = Modifier.height(10.dp))
+
+    val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(132.dp)
+    ) {
+        val h = size.height
+        val w = size.width
+        drawLine(gridColor, Offset(0f, h * 0.5f), Offset(w, h * 0.5f), strokeWidth = 1f)
+        if (values.size < 2) return@Canvas
+
+        val maxVal = values.maxOf { it.second }.coerceAtLeast(1).toFloat()
+        val stepX = w / (values.size - 1)
+        val path = Path()
+        val fill = Path()
+        var lastX = 0f
+
+        values.forEachIndexed { idx, (_, v) ->
+            val x = idx * stepX
+            val y = h - ((v / maxVal).coerceIn(0f, 1f) * (h - 16f)) - 8f
+            if (idx == 0) {
+                path.moveTo(x, y)
+                fill.moveTo(x, h)
+                fill.lineTo(x, y)
             } else {
-                val maxVal = values.maxOf { it.second }.coerceAtLeast(1).toFloat()
-                val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                path.lineTo(x, y)
+                fill.lineTo(x, y)
+            }
+            lastX = x
+        }
+        fill.lineTo(lastX, h)
+        fill.close()
 
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(110.dp)
-                ) {
-                    val w = size.width
-                    val h = size.height
-                    val stepX = w / (values.size - 1).coerceAtLeast(1)
-
-                    drawLine(
-                        color = gridColor,
-                        start = Offset(0f, h * 0.5f),
-                        end = Offset(w, h * 0.5f),
-                        strokeWidth = 1f
-                    )
-
-                    val path = Path()
-                    values.forEachIndexed { idx, (_, value) ->
-                        val x = idx * stepX
-                        val y = h - ((value / maxVal).coerceIn(0f, 1f) * (h - 16f)) - 8f
-                        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                    }
-
-                    drawPath(
-                        path = path,
-                        color = lineColor,
-                        style = Stroke(width = 5f, cap = StrokeCap.Round)
-                    )
-
-                    values.forEachIndexed { idx, (_, value) ->
-                        if (values.size <= 10 || idx == 0 || idx == values.lastIndex) {
-                            val x = idx * stepX
-                            val y = h - ((value / maxVal).coerceIn(0f, 1f) * (h - 16f)) - 8f
-                            drawCircle(color = lineColor, radius = 6f, center = Offset(x, y))
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = values.first().first,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = values.last().first,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+        drawPath(
+            path = fill,
+            brush = Brush.verticalGradient(listOf(color.copy(alpha = 0.22f), Color.Transparent))
+        )
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+        )
+        if (values.size <= 10) {
+            values.forEachIndexed { idx, (_, v) ->
+                val x = idx * stepX
+                val y = h - ((v / maxVal).coerceIn(0f, 1f) * (h - 16f)) - 8f
+                drawCircle(color = color, radius = 4.dp.toPx(), center = Offset(x, y))
             }
         }
     }

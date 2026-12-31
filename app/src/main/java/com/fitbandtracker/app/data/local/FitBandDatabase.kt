@@ -25,7 +25,7 @@ import com.fitbandtracker.app.data.local.entity.WorkoutSessionEntity
         BiometricSnapshotEntity::class,
         UserSettingsEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class FitBandDatabase : RoomDatabase() {

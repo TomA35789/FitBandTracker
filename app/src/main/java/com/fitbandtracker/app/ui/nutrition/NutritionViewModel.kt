@@ -344,6 +344,13 @@ class NutritionViewModel @Inject constructor(
         }
     }
 
+    fun restoreEntry(entry: FoodEntry) {
+        viewModelScope.launch {
+            nutritionRepository.addFoodEntry(entry.copy(id = 0L))
+            refreshWidgets()
+        }
+    }
+
     fun cloneYesterdayMeal(mealType: MealType) {
         viewModelScope.launch {
             val yesterday = DateUtils.yesterdayIso(today)

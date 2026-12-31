@@ -1,7 +1,6 @@
 package com.fitbandtracker.app.ui.dashboard
 
 import android.content.Context
-import android.content.Intent
 import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -25,6 +24,7 @@ import com.fitbandtracker.app.domain.usecase.CalculateDynamicCalorieBudgetUseCas
 import com.fitbandtracker.app.domain.usecase.CalculateRecoveryScoreUseCase
 import com.fitbandtracker.app.domain.usecase.DateUtils
 import com.fitbandtracker.app.domain.usecase.SyncBand10ProUseCase
+import com.fitbandtracker.app.ui.components.TrendMetric
 import com.fitbandtracker.app.widget.FitBandGlanceWidget
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -43,16 +43,16 @@ data class DashboardUiState(
     val settings: UserSettings = UserSettings(),
     val todayBiometrics: BiometricSnapshot? = null,
     val calorieBudget: DynamicCalorieBudget = DynamicCalorieBudget(1750, 0, 1750, 1500, 0, 1500, 10500, 0, 1500, 10500),
-    val recoveryScore: RecoveryScore = RecoveryScore(0, "En attente", "", null, 0.0),
+    val recoveryScore: RecoveryScore = RecoveryScore(0, "En attente", "Synchronisez Mi Fitness pour votre score.", null, 0.0),
     val hydrationStatus: AdaptiveHydrationStatus = AdaptiveHydrationStatus(0, 2200, 0, 2200, 2200, 0f, false),
+    val showWeeklyCalorieMode: Boolean = false,
     val selectedTrendDays: Int = 7,
+    val selectedTrendMetric: TrendMetric = TrendMetric.CALORIES,
     val trendPoints: List<DailyTrendPoint> = emptyList(),
     val bleState: BleHeartRateState = BleHeartRateState(),
     val healthConnectAvailability: HealthConnectAvailability = HealthConnectAvailability.AVAILABLE,
-    val isMiFitnessInstalled: Boolean = false,
     val hasHealthPermissions: Boolean = false,
-    val isSyncing: Boolean = false,
-    val syncStatusMessage: String? = null
+    val isSyncing: Boolean = false
 )
 
 @HiltViewModel
@@ -74,10 +74,13 @@ class DashboardViewModel @Inject constructor(
     private val today = DateUtils.todayIso()
     private val start30 = DateUtils.daysAgoIso(29, today)
 
+    private val showWeeklyCalorieMode = MutableStateFlow(false)
     private val selectedTrendDays = MutableStateFlow(7)
+    private val selectedTrendMetric = MutableStateFlow(TrendMetric.CALORIES)
     private val isSyncing = MutableStateFlow(false)
-    private val syncMessage = MutableStateFlow<String?>(null)
     private val hasHealthPermissions = MutableStateFlow(false)
+
+    private var lastAutoSyncMillis = 0L
 
     val requiredHealthPermissions: Set<String>
         get() = healthConnectManager.requiredPermissions
@@ -92,17 +95,21 @@ class DashboardViewModel @Inject constructor(
         CoreBundle(settings, foods30, waters30, workouts30, bios30)
     }
 
-    private val metaFlow = combine(
+    private val uiControlFlow = combine(
+        showWeeklyCalorieMode,
         selectedTrendDays,
-        bleHeartRateManager.state,
+        selectedTrendMetric,
         hasHealthPermissions,
-        isSyncing,
-        syncMessage
-    ) { days, ble, hasPerms, syncing, msg ->
-        MetaBundle(days, ble, hasPerms, syncing, msg)
+        isSyncing
+    ) { weeklyMode, days, metric, hasPerms, syncing ->
+        ControlBundle(weeklyMode, days, metric, hasPerms, syncing)
     }
 
-    val uiState: StateFlow<DashboardUiState> = combine(coreDataFlow, metaFlow) { core, meta ->
+    val uiState: StateFlow<DashboardUiState> = combine(
+        coreDataFlow,
+        uiControlFlow,
+        bleHeartRateManager.state
+    ) { core, ctrl, ble ->
         val todayBio = core.bios30.find { it.date == today }
         val todayWorkouts = core.workouts30.filter { it.date == today }
         val todayWater = core.waters30.filter { it.date == today }.sumOf { it.amountMl }
@@ -131,7 +138,7 @@ class DashboardViewModel @Inject constructor(
         val workoutsByDate = core.workouts30.groupBy { it.date }
         val bioByDate = core.bios30.associateBy { it.date }
 
-        val trendDates = DateUtils.dateSequence(days = meta.days, endDateIso = today)
+        val trendDates = DateUtils.dateSequence(days = ctrl.days, endDateIso = today)
         val trendPoints = trendDates.map { date ->
             val bio = bioByDate[date]
             val wKcal = workoutsByDate[date].orEmpty().sumOf { it.caloriesBurned }
@@ -148,7 +155,8 @@ class DashboardViewModel @Inject constructor(
                 caloriesBurned = burned,
                 steps = bio?.steps ?: 0,
                 waterMl = waterByDate[date].orEmpty().sumOf { it.amountMl },
-                restingHeartRate = bio?.restingHeartRate
+                restingHeartRate = bio?.restingHeartRate,
+                avgHeartRate = bio?.avgHeartRate ?: bio?.latestHeartRateBpm
             )
         }
 
@@ -159,38 +167,46 @@ class DashboardViewModel @Inject constructor(
             calorieBudget = budget,
             recoveryScore = recovery,
             hydrationStatus = hydration,
-            selectedTrendDays = meta.days,
+            showWeeklyCalorieMode = ctrl.weeklyMode,
+            selectedTrendDays = ctrl.days,
+            selectedTrendMetric = ctrl.metric,
             trendPoints = trendPoints,
-            bleState = meta.ble,
+            bleState = ble,
             healthConnectAvailability = healthConnectManager.checkAvailability(),
-            isMiFitnessInstalled = healthConnectManager.isMiFitnessInstalled(),
-            hasHealthPermissions = meta.hasPerms,
-            isSyncing = meta.syncing,
-            syncStatusMessage = meta.msg
+            hasHealthPermissions = ctrl.hasPerms,
+            isSyncing = ctrl.syncing
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DashboardUiState(
-            healthConnectAvailability = healthConnectManager.checkAvailability(),
-            isMiFitnessInstalled = healthConnectManager.isMiFitnessInstalled()
+            healthConnectAvailability = healthConnectManager.checkAvailability()
         )
     )
 
-    init {
-        refreshHealthPermissionStatus(autoSyncIfGranted = true)
+    fun setWeeklyCalorieMode(weekly: Boolean) {
+        showWeeklyCalorieMode.value = weekly
     }
 
     fun selectTrendDays(days: Int) {
         selectedTrendDays.value = days
     }
 
-    fun refreshHealthPermissionStatus(autoSyncIfGranted: Boolean = false) {
+    fun selectTrendMetric(metric: TrendMetric) {
+        selectedTrendMetric.value = metric
+    }
+
+    /**
+     * Triggered automatically on ON_RESUME so fresh 5-minute Heart Rate batches synced
+     * by Mi Fitness appear immediately when returning to FitBandTracker.
+     */
+    fun onScreenResumed() {
         viewModelScope.launch {
             val granted = healthConnectManager.hasAnyPermission()
             hasHealthPermissions.value = granted
-            if (granted && autoSyncIfGranted) {
-                syncBand10Pro()
+            val now = System.currentTimeMillis()
+            if (granted && !isSyncing.value && (now - lastAutoSyncMillis) > 15_000L) {
+                syncBand10Pro(silent = true)
             }
         }
     }
@@ -199,38 +215,19 @@ class DashboardViewModel @Inject constructor(
         val anyGranted = requiredHealthPermissions.any { it in granted }
         hasHealthPermissions.value = anyGranted
         if (anyGranted) {
-            syncBand10Pro()
-        } else {
-            syncMessage.value = "Autorisez Health Connect pour lire vos données Mi Fitness."
+            syncBand10Pro(silent = false)
         }
     }
 
-    fun syncBand10Pro() {
+    fun syncBand10Pro(silent: Boolean = false) {
         viewModelScope.launch {
-            isSyncing.value = true
-            syncMessage.value = null
-            val result = syncBand10ProUseCase(days = 7)
-            result.onSuccess { summary ->
-                val todaySnap = biometricRepository.getSnapshotForDate(today)
-                val hasData = (todaySnap?.steps ?: 0) > 0 ||
-                    todaySnap?.avgHeartRate != null ||
-                    (todaySnap?.activeCalories ?: 0) > 0
-                syncMessage.value = if (hasData) {
-                    "✓ Mi Fitness synchronisé (${todaySnap?.steps ?: 0} pas • FC ${todaySnap?.avgHeartRate ?: "--"} bpm • +${summary.newWorkoutsCount} séance)"
-                } else {
-                    "Health Connect lié, mais 0 donnée Mi Fitness aujourd'hui : ouvrez Mi Fitness → Profil → Données tierces → Health Connect."
-                }
-                runCatching { FitBandGlanceWidget().updateAll(context) }
-            }.onFailure { error ->
-                syncMessage.value = error.localizedMessage ?: "Échec de synchronisation Mi Fitness / Health Connect"
-            }
+            if (!silent) isSyncing.value = true
+            lastAutoSyncMillis = System.currentTimeMillis()
+            syncBand10ProUseCase(days = 7)
+            runCatching { FitBandGlanceWidget().updateAll(context) }
             isSyncing.value = false
         }
     }
-
-    fun createMiFitnessIntent(): Intent? = healthConnectManager.createMiFitnessLaunchIntent()
-
-    fun createHealthConnectSettingsIntent(): Intent = healthConnectManager.createHealthConnectSettingsIntent()
 
     fun quickAddWater(amountMl: Int = 250) {
         viewModelScope.launch {
@@ -247,11 +244,11 @@ class DashboardViewModel @Inject constructor(
         val bios30: List<BiometricSnapshot>
     )
 
-    private data class MetaBundle(
+    private data class ControlBundle(
+        val weeklyMode: Boolean,
         val days: Int,
-        val ble: BleHeartRateState,
+        val metric: TrendMetric,
         val hasPerms: Boolean,
-        val syncing: Boolean,
-        val msg: String?
+        val syncing: Boolean
     )
 }

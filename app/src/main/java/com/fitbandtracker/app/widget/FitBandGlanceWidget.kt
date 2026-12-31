@@ -33,6 +33,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.fitbandtracker.app.MainActivity
 import com.fitbandtracker.app.domain.usecase.DateUtils
+import com.fitbandtracker.app.domain.usecase.FormatUtils
 import dagger.hilt.android.EntryPointAccessors
 
 class FitBandGlanceWidget : GlanceAppWidget() {
@@ -132,7 +133,7 @@ class FitBandGlanceWidget : GlanceAppWidget() {
                         )
                     )
                     Text(
-                        text = "${data.remainingCalories} kcal rest.",
+                        text = "${FormatUtils.formatInt(data.remainingCalories)} kcal",
                         style = TextStyle(
                             color = emerald,
                             fontSize = 18.sp,
@@ -140,7 +141,7 @@ class FitBandGlanceWidget : GlanceAppWidget() {
                         )
                     )
                     Text(
-                        text = "Budget : ${data.dailyBudget} kcal",
+                        text = "restantes sur ${FormatUtils.formatInt(data.dailyBudget)}",
                         style = TextStyle(color = textSecondary, fontSize = 11.sp)
                     )
                 }
@@ -151,7 +152,7 @@ class FitBandGlanceWidget : GlanceAppWidget() {
                         style = TextStyle(color = textSecondary, fontSize = 11.sp)
                     )
                     Text(
-                        text = "${data.waterConsumedMl} ml",
+                        text = "${FormatUtils.formatInt(data.waterConsumedMl)} ml",
                         style = TextStyle(
                             color = sky,
                             fontSize = 17.sp,
@@ -159,7 +160,7 @@ class FitBandGlanceWidget : GlanceAppWidget() {
                         )
                     )
                     Text(
-                        text = "sur ${data.waterTargetMl} ml",
+                        text = "sur ${FormatUtils.formatInt(data.waterTargetMl)} ml",
                         style = TextStyle(color = textPrimary, fontSize = 11.sp)
                     )
                 }

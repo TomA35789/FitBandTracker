@@ -63,7 +63,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitbandtracker.app.domain.model.MuscleGroup
 import com.fitbandtracker.app.domain.model.WorkoutSession
 import com.fitbandtracker.app.domain.model.WorkoutType
+import com.fitbandtracker.app.domain.usecase.FormatUtils
 import com.fitbandtracker.app.ui.components.BodyMuscleDiagramCard
+import com.fitbandtracker.app.ui.components.EmptyStateCard
 import com.fitbandtracker.app.ui.theme.AmberAccent
 import com.fitbandtracker.app.ui.theme.CoralError
 import com.fitbandtracker.app.ui.theme.EmeraldPrimary
@@ -278,9 +280,10 @@ private fun WorkoutsSessionsTab(
         item {
             val ble = state.bleState
             val bio = state.todayBiometrics
-            val displayBpm = ble.currentBpm ?: bio?.avgHeartRate
+            val displayBpm = ble.currentBpm ?: bio?.latestHeartRateBpm ?: bio?.avgHeartRate
             val hrSource = when {
                 ble.currentBpm != null -> "BLE temps réel (${ble.deviceName ?: "Band 10 Pro"})"
+                bio?.latestHeartRateBpm != null -> "Mi Fitness • ${FormatUtils.formatRelativeTime(bio.latestHeartRateTimeMillis)} • Repos ${bio.restingHeartRate ?: "--"} / Max ${bio.maxHeartRate ?: "--"}"
                 bio?.avgHeartRate != null -> "Mi Fitness (Health Connect) • Repos ${bio.restingHeartRate ?: "--"} / Max ${bio.maxHeartRate ?: "--"}"
                 else -> ble.statusMessage
             }
@@ -398,10 +401,11 @@ private fun WorkoutsSessionsTab(
 
         if (state.workouts.isEmpty()) {
             item {
-                Text(
-                    text = "Aucune séance enregistrée. Créez une séance, choisissez un exercice dans l'onglet « Exercices & Schéma », ou synchronisez Mi Fitness.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                EmptyStateCard(
+                    icon = Icons.Rounded.FitnessCenter,
+                    title = "Aucune séance enregistrée",
+                    subtitle = "Créez une séance, choisissez un exercice dans « Exercices & Schéma », ou synchronisez Mi Fitness.",
+                    accentColor = EmeraldPrimary
                 )
             }
         } else {

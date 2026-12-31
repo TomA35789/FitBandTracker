@@ -42,9 +42,11 @@ fun FitBandNavHost(
         }
     }
 
+    val showBottomBar = currentRoute in Screen.bottomNavItems.map { it.route }
+
     Scaffold(
         bottomBar = {
-            if (currentRoute != Screen.Scanner.route) {
+            if (showBottomBar) {
                 NavigationBar {
                     Screen.bottomNavItems.forEach { screen ->
                         val selected = currentRoute == screen.route
@@ -76,7 +78,8 @@ fun FitBandNavHost(
         ) {
             composable(Screen.Dashboard.route) {
                 DashboardScreen(
-                    onOpenScanner = { navController.navigate(Screen.Scanner.route) }
+                    onOpenScanner = { navController.navigate(Screen.Scanner.route) },
+                    onOpenSettings = { navController.navigate(Screen.Settings.route) }
                 )
             }
             composable(Screen.Nutrition.route) {
@@ -93,7 +96,9 @@ fun FitBandNavHost(
                 HydrationScreen()
             }
             composable(Screen.Settings.route) {
-                SettingsScreen()
+                SettingsScreen(
+                    onBack = { navController.popBackStack() }
+                )
             }
             composable(Screen.Scanner.route) {
                 BarcodeScannerScreen(

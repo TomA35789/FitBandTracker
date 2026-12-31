@@ -4,10 +4,18 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Subtle outer wellness progress ring -->
     <path
-        android:fillColor="#10B981"
-        android:pathData="M26,56 L40,56 L46,36 L55,72 L63,46 L68,56 L82,56"
-        android:strokeWidth="6"
+        android:fillColor="#00000000"
+        android:pathData="M54,22 A32,32 0 1,1 26.3,70"
+        android:strokeWidth="5"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round" />
+    <!-- Crisp heart-rate pulse wave -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M28,56 L41,56 L47,38 L55,70 L62,48 L67,56 L80,56"
+        android:strokeWidth="5.5"
         android:strokeColor="#10B981"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />

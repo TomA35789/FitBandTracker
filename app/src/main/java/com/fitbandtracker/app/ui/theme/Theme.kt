@@ -1,11 +1,15 @@
 package com.fitbandtracker.app.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 
 private val DarkColorScheme = darkColorScheme(
     primary = EmeraldLight,
@@ -40,12 +44,12 @@ private val LightColorScheme = lightColorScheme(
     onSecondaryContainer = Color(0xFF0C4A6E),
     tertiary = AmberAccent,
     onTertiary = Color.White,
-    background = Slate50,
+    background = Color(0xFFF6F8FA),
     onBackground = Slate900,
     surface = Color.White,
     onSurface = Slate900,
     surfaceVariant = Slate100,
-    onSurfaceVariant = Color(0xFF475569),
+    onSurfaceVariant = Color(0xFF64748B),
     outline = Slate200,
     error = CoralError,
     onError = Color.White
@@ -54,6 +58,7 @@ private val LightColorScheme = lightColorScheme(
 @Composable
 fun FitBandTrackerTheme(
     themeMode: String = "SYSTEM",
+    dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
@@ -61,7 +66,15 @@ fun FitBandTrackerTheme(
         "LIGHT" -> false
         else -> isSystemInDarkTheme()
     }
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+
+    val colorScheme = when {
+        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            val context = LocalContext.current
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+        darkTheme -> DarkColorScheme
+        else -> LightColorScheme
+    }
 
     MaterialTheme(
         colorScheme = colorScheme,

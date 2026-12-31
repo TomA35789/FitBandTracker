@@ -1,7 +1,13 @@
 package com.fitbandtracker.app.ui.dashboard
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,59 +19,61 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
-import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.Watch
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WaterDrop
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitbandtracker.app.data.health.HealthConnectAvailability
-import com.fitbandtracker.app.ui.components.CalorieComparisonTrendChart
-import com.fitbandtracker.app.ui.components.MetricLineTrendChart
-import com.fitbandtracker.app.ui.components.MetricSummaryCard
+import com.fitbandtracker.app.domain.usecase.FormatUtils
+import com.fitbandtracker.app.ui.components.AnimatedCalorieRing
+import com.fitbandtracker.app.ui.components.CompactTrendsCard
+import com.fitbandtracker.app.ui.components.HeartRateSparkline
+import com.fitbandtracker.app.ui.components.MiniRingIndicator
 import com.fitbandtracker.app.ui.theme.AmberAccent
 import com.fitbandtracker.app.ui.theme.CoralError
 import com.fitbandtracker.app.ui.theme.EmeraldPrimary
-import com.fitbandtracker.app.ui.theme.PurpleMacro
 import com.fitbandtracker.app.ui.theme.SkySecondary
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     onOpenScanner: () -> Unit,
+    onOpenSettings: () -> Unit,
     viewModel: DashboardViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    var showMiFitnessGuide by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val healthPermissionLauncher = rememberLauncherForActivityResult(
         contract = PermissionController.createRequestPermissionResultContract()
@@ -73,466 +81,532 @@ fun DashboardScreen(
         viewModel.onHealthPermissionsResult(granted)
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    // Automatic sync when returning from Mi Fitness or unlocking phone
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onScreenResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    PullToRefreshBox(
+        isRefreshing = state.isSyncing,
+        onRefresh = {
+            if (state.hasHealthPermissions) {
+                viewModel.syncBand10Pro(silent = false)
+            } else if (state.healthConnectAvailability == HealthConnectAvailability.AVAILABLE) {
+                healthPermissionLauncher.launch(viewModel.requiredHealthPermissions)
+            }
+        },
+        modifier = Modifier.fillMaxSize()
     ) {
-        // Header + Quick Scanner & Sync
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "FitBandTracker",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Mi Fitness • Band 10 Pro • ${state.todayDate}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            // 1. Minimalist Header: Greeting + Date + Discreet Mi Fitness Pill + Scanner + Settings
+            item {
+                val bio = state.todayBiometrics
+                val hasSyncedData = (bio?.steps ?: 0) > 0 || bio?.latestHeartRateBpm != null
+                val pillColor = when {
+                    hasSyncedData -> EmeraldPrimary
+                    state.hasHealthPermissions -> SkySecondary
+                    else -> AmberAccent
+                }
+                val pillLabel = when {
+                    state.isSyncing -> "Synchro…"
+                    hasSyncedData -> "Mi Fitness"
+                    state.hasHealthPermissions -> "En attente"
+                    else -> "Lier Band 10"
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onOpenScanner) {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCodeScanner,
-                            contentDescription = "Scanner",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            if (state.healthConnectAvailability == HealthConnectAvailability.AVAILABLE) {
-                                if (state.hasHealthPermissions) {
-                                    viewModel.syncBand10Pro()
-                                } else {
-                                    healthPermissionLauncher.launch(viewModel.requiredHealthPermissions)
-                                }
-                            } else {
-                                viewModel.syncBand10Pro()
-                            }
-                        },
-                        enabled = !state.isSyncing
-                    ) {
-                        if (state.isSyncing) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.Sync, contentDescription = "Sync", modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (state.hasHealthPermissions) "Synchro" else "Lier")
-                    }
-                }
-            }
-        }
-
-        // Dedicated Mi Fitness <-> Health Connect Bridge Card
-        item {
-            val bio = state.todayBiometrics
-            val hasTodayMiData = (bio?.steps ?: 0) > 0 || bio?.avgHeartRate != null || (bio?.activeCalories ?: 0) > 0
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.Watch,
-                                contentDescription = null,
-                                tint = if (hasTodayMiData) EmeraldPrimary else SkySecondary
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = "Liaison Mi Fitness (Band 10 Pro)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = when {
-                                        !state.hasHealthPermissions -> "Autorisez Health Connect pour importer Mi Fitness"
-                                        hasTodayMiData -> "Synchronisé via Mi Fitness → Health Connect"
-                                        else -> "Connecté — en attente des données Mi Fitness du jour"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (hasTodayMiData) EmeraldPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        TextButton(onClick = { showMiFitnessGuide = !showMiFitnessGuide }) {
-                            Text(if (showMiFitnessGuide) "Masquer" else "Aide")
-                        }
-                    }
-
-                    state.syncStatusMessage?.let { msg ->
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (state.isMiFitnessInstalled) {
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.createMiFitnessIntent()?.let { runCatching { context.startActivity(it) } }
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Ouvrir Mi Fitness")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                runCatching { context.startActivity(viewModel.createHealthConnectSettingsIntent()) }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Health Connect")
-                        }
-                    }
-
-                    if (showMiFitnessGuide || (!hasTodayMiData && state.hasHealthPermissions)) {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                            ),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = "Comment synchroniser Mi Fitness (pas, BPM, sommeil, séances) :",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "1. Ouvrez Mi Fitness → onglet Profil → Données tierces / Applications connectées → Health Connect → activez tout.",
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                                Text(
-                                    text = "2. Synchronisez votre Band 10 Pro dans Mi Fitness (glissez vers le bas).",
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                                Text(
-                                    text = "3. Revenez ici et appuyez sur « Synchro » : vos BPM, pas, calories actives, sommeil et séances apparaissent automatiquement.",
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Dynamic Calorie Balance + 7-Day Smoothing Card
-        item {
-            val budget = state.calorieBudget
-            val progress = if (budget.dynamicDailyBudget > 0) {
-                (budget.consumedToday.toFloat() / budget.dynamicDailyBudget.toFloat()).coerceIn(0f, 1f)
-            } else 0f
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Balance Calorique Dynamique",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.LocalFireDepartment,
-                            contentDescription = null,
-                            tint = AmberAccent
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column {
-                            Text(
-                                text = "${budget.remainingToday} kcal",
-                                style = MaterialTheme.typography.headlineLarge,
-                                color = if (budget.remainingToday >= 0) EmeraldPrimary else CoralError
-                            )
-                            Text(
-                                text = "Budget restant aujourd'hui",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = "Budget : ${budget.dynamicDailyBudget} kcal",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "BMR ${budget.baseBmrAndDailyTarget} + Actif ${budget.activeCaloriesFromBand}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp)),
-                        color = if (budget.remainingToday >= 0) EmeraldPrimary else CoralError,
-                        trackColor = EmeraldPrimary.copy(alpha = 0.2f)
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(text = "Consommé : ${budget.consumedToday} kcal", style = MaterialTheme.typography.bodyMedium)
-                        Text(text = "Brûlé : ${budget.totalBurnedEstimate} kcal", style = MaterialTheme.typography.bodyMedium)
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                        ),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text(
-                                    text = "Lissage sur 7 jours",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Moyenne autorisée : ${budget.weeklySmoothedDailyAllowance} kcal/j",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                val sign = if (budget.weeklyBalance >= 0) "+" else ""
-                                Text(
-                                    text = "$sign${budget.weeklyBalance} kcal",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (budget.weeklyBalance >= 0) EmeraldPrimary else CoralError
-                                )
-                                Text(
-                                    text = "Solde hebdo",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Morning Recovery Score Card
-        item {
-            val recovery = state.recoveryScore
-            val scoreColor = when {
-                recovery.score >= 80 -> EmeraldPrimary
-                recovery.score >= 60 -> SkySecondary
-                recovery.score >= 40 -> AmberAccent
-                recovery.score > 0 -> CoralError
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = if (recovery.score > 0) "${recovery.score}" else "--",
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = scoreColor
-                        )
-                        Text(
-                            text = "/ 100",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Score de Récupération Matinal",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = FormatUtils.greetingFrench(),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = FormatUtils.formatTodayFrenchLong(),
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            text = recovery.statusLabel,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = scoreColor
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = pillColor.copy(alpha = 0.14f),
+                            modifier = Modifier.clickable {
+                                if (!state.hasHealthPermissions && state.healthConnectAvailability == HealthConnectAvailability.AVAILABLE) {
+                                    healthPermissionLauncher.launch(viewModel.requiredHealthPermissions)
+                                } else {
+                                    onOpenSettings()
+                                }
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(pillColor)
+                                )
+                                Text(
+                                    text = pillLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = pillColor,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        IconButton(onClick = onOpenScanner) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCodeScanner,
+                                contentDescription = "Scanner code-barres"
+                            )
+                        }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Réglages"
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Hero Calorie Balance Card (Today / 7-day smooth toggle)
+            item {
+                val budget = state.calorieBudget
+                val isWeekly = state.showWeeklyCalorieMode
+                val displayedRemaining = if (isWeekly) budget.weeklyBalance else budget.remainingToday
+                val ringProgress = if (isWeekly) {
+                    if (budget.weeklyTargetTotal > 0) budget.weeklyConsumedTotal.toFloat() / budget.weeklyTargetTotal.toFloat() else 0f
+                } else {
+                    if (budget.dynamicDailyBudget > 0) budget.consumedToday.toFloat() / budget.dynamicDailyBudget.toFloat() else 0f
+                }
+                val ringColor = if (displayedRemaining >= 0) EmeraldPrimary else CoralError
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Balance calorique",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = !isWeekly,
+                                    onClick = { viewModel.setWeeklyCalorieMode(false) },
+                                    label = { Text("Jour") }
+                                )
+                                FilterChip(
+                                    selected = isWeekly,
+                                    onClick = { viewModel.setWeeklyCalorieMode(true) },
+                                    label = { Text("7 jours") }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        AnimatedCalorieRing(
+                            remainingCalories = displayedRemaining,
+                            progressFraction = ringProgress,
+                            ringColor = ringColor,
+                            label = if (isWeekly) "kcal solde 7 j" else "kcal restantes"
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        val summaryLine = if (isWeekly) {
+                            "Moyenne autorisée ${FormatUtils.formatInt(budget.weeklySmoothedDailyAllowance)} kcal/j • Consommé ${FormatUtils.formatInt(budget.weeklyConsumedTotal)}"
+                        } else {
+                            "Consommé ${FormatUtils.formatInt(budget.consumedToday)} • Brûlé ${FormatUtils.formatInt(budget.totalBurnedEstimate)} (dont ${FormatUtils.formatInt(budget.activeCaloriesFromBand)} actifs)"
+                        }
                         Text(
-                            text = recovery.recommendation,
+                            text = summaryLine,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
-        }
 
-        // Quick Biometric & Hydration Grid (2x2)
-        item {
-            val bio = state.todayBiometrics
-            val hrMain = state.bleState.currentBpm?.let { "$it bpm (BLE)" }
-                ?: bio?.avgHeartRate?.let { "$it bpm" }
-                ?: "-- bpm"
-            val hrSub = "Repos: ${bio?.restingHeartRate ?: "--"} • Max: ${bio?.maxHeartRate ?: "--"}"
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                MetricSummaryCard(
-                    title = "Fréquence cardiaque",
-                    value = hrMain,
-                    subtitle = hrSub,
-                    icon = Icons.Rounded.Favorite,
-                    accentColor = CoralError,
-                    modifier = Modifier.weight(1f)
-                )
-                MetricSummaryCard(
-                    title = "Pas du jour",
-                    value = "${bio?.steps ?: 0}",
-                    subtitle = "Mi Fitness",
-                    icon = Icons.AutoMirrored.Rounded.DirectionsWalk,
-                    accentColor = EmeraldPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            // 3. Airy 2x2 Essential Metrics Grid (HR 24h + Hydration + Steps + Morning Recovery)
+            item {
+                val bio = state.todayBiometrics
                 val hydration = state.hydrationStatus
-                MetricSummaryCard(
-                    title = "Hydratation",
-                    value = "${hydration.consumedMl} ml",
-                    subtitle = "Obj. ${hydration.totalTargetMl} ml (+${hydration.workoutBonusMl} sport)",
-                    icon = Icons.Rounded.WaterDrop,
-                    accentColor = SkySecondary,
-                    modifier = Modifier.weight(1f)
-                )
-                val sleepMin = bio?.sleepDurationMinutes ?: 0
-                val sleepText = if (sleepMin > 0) "${sleepMin / 60}h${(sleepMin % 60).toString().padStart(2, '0')}" else "--"
-                MetricSummaryCard(
-                    title = "Sommeil",
-                    value = sleepText,
-                    subtitle = "Profond ${bio?.deepSleepMinutes ?: 0}m • REM ${bio?.remSleepMinutes ?: 0}m",
-                    icon = Icons.Rounded.Bedtime,
-                    accentColor = PurpleMacro,
-                    modifier = Modifier.weight(1f)
-                )
+                val recovery = state.recoveryScore
+
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        // Tile 1: Heart Rate (5-min Mi Fitness rolling 24h + BLE live)
+                        HeartRateDashboardTile(
+                            latestBpm = state.bleState.currentBpm ?: bio?.latestHeartRateBpm ?: bio?.avgHeartRate,
+                            relativeTime = if (state.bleState.currentBpm != null) {
+                                "En direct (BLE)"
+                            } else {
+                                FormatUtils.formatRelativeTime(bio?.latestHeartRateTimeMillis)
+                            },
+                            minBpm = bio?.minHeartRate,
+                            restingBpm = bio?.restingHeartRate,
+                            maxBpm = bio?.maxHeartRate,
+                            sparkline = bio?.heartRateSparkline.orEmpty(),
+                            onClick = onOpenSettings,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        // Tile 2: Adaptive Hydration + 1-tap +250 ml
+                        HydrationDashboardTile(
+                            consumedMl = hydration.consumedMl,
+                            targetMl = hydration.totalTargetMl,
+                            progress = hydration.progressFraction,
+                            onQuickAdd = { viewModel.quickAddWater(250) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        // Tile 3: Steps with subtle progress ring
+                        StepsDashboardTile(
+                            steps = bio?.steps ?: 0,
+                            goalSteps = 10_000,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        // Tile 4: Morning Recovery Score / 100
+                        RecoveryDashboardTile(
+                            score = recovery.score,
+                            statusLabel = recovery.statusLabel,
+                            recommendation = recovery.recommendation,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = { viewModel.quickAddWater(250) },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Rounded.WaterDrop, contentDescription = null, tint = SkySecondary)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Ajout rapide +250 ml d'eau")
+
+            // 4. Compact Single Trends Card (7j / 30j + Metric switch)
+            item {
+                CompactTrendsCard(
+                    points = state.trendPoints,
+                    selectedDays = state.selectedTrendDays,
+                    selectedMetric = state.selectedTrendMetric,
+                    onSelectDays = { viewModel.selectTrendDays(it) },
+                    onSelectMetric = { viewModel.selectTrendMetric(it) }
+                )
             }
         }
+    }
+}
 
-        // 7-day / 30-day Trend Charts
-        item {
+@Composable
+private fun HeartRateDashboardTile(
+    latestBpm: Int?,
+    relativeTime: String,
+    minBpm: Int?,
+    restingBpm: Int?,
+    maxBpm: Int?,
+    sparkline: List<Int>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val animBpm by animateIntAsState(
+        targetValue = latestBpm ?: 0,
+        animationSpec = tween(500),
+        label = "bpmCounter"
+    )
+
+    Card(
+        modifier = modifier
+            .height(176.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Favorite, contentDescription = null, tint = CoralError, modifier = Modifier.size(16.dp))
+                Text(
+                    text = "Rythme cardiaque",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Column {
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = if (latestBpm != null) "$animBpm" else "--",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "bpm",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CoralError,
+                        modifier = Modifier.padding(bottom = 5.dp)
+                    )
+                }
+                Text(
+                    text = relativeTime,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            HeartRateSparkline(
+                values = sparkline,
+                lineColor = CoralError,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp)
+            )
+
+            Text(
+                text = "Min ${minBpm ?: "--"} • Rep ${restingBpm ?: "--"} • Max ${maxBpm ?: "--"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun HydrationDashboardTile(
+    consumedMl: Int,
+    targetMl: Int,
+    progress: Float,
+    onQuickAdd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val animWater by animateIntAsState(targetValue = consumedMl, animationSpec = tween(500), label = "waterCounter")
+    val animProgress by animateFloatAsState(targetValue = progress.coerceIn(0f, 1f), animationSpec = tween(500), label = "waterProgress")
+
+    Card(
+        modifier = modifier.height(176.dp),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.WaterDrop, contentDescription = null, tint = SkySecondary, modifier = Modifier.size(16.dp))
+                Text(
+                    text = "Hydratation",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Column {
+                Text(
+                    text = "${FormatUtils.formatInt(animWater)} ml",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "sur ${FormatUtils.formatInt(targetMl)} ml",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            LinearProgressIndicator(
+                progress = { animProgress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = SkySecondary,
+                trackColor = SkySecondary.copy(alpha = 0.16f)
+            )
+
+            FilledTonalButton(
+                onClick = onQuickAdd,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("250 ml", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepsDashboardTile(
+    steps: Int,
+    goalSteps: Int,
+    modifier: Modifier = Modifier
+) {
+    val animSteps by animateIntAsState(targetValue = steps, animationSpec = tween(500), label = "stepsCounter")
+    val progress = (steps.toFloat() / goalSteps.toFloat()).coerceIn(0f, 1f)
+
+    Card(
+        modifier = modifier.height(148.dp),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Tendances",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
+                    text = "Pas du jour",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                FilterChip(
-                    selected = state.selectedTrendDays == 7,
-                    onClick = { viewModel.selectTrendDays(7) },
-                    label = { Text("7 jours") }
+                MiniRingIndicator(progress = progress, color = EmeraldPrimary, size = 34.dp)
+            }
+
+            Column {
+                Text(
+                    text = FormatUtils.formatInt(animSteps),
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                FilterChip(
-                    selected = state.selectedTrendDays == 30,
-                    onClick = { viewModel.selectTrendDays(30) },
-                    label = { Text("30 jours") }
+                Text(
+                    text = "Objectif ${FormatUtils.formatInt(goalSteps)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
+    }
+}
 
-        item { CalorieComparisonTrendChart(points = state.trendPoints) }
+@Composable
+private fun RecoveryDashboardTile(
+    score: Int,
+    statusLabel: String,
+    recommendation: String,
+    modifier: Modifier = Modifier
+) {
+    val animScore by animateIntAsState(targetValue = score, animationSpec = tween(600), label = "recoveryScore")
+    val scoreColor = when {
+        score >= 80 -> EmeraldPrimary
+        score >= 60 -> SkySecondary
+        score >= 40 -> AmberAccent
+        score > 0 -> CoralError
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
-        item {
-            MetricLineTrendChart(
-                title = "Pas (${state.selectedTrendDays} jours)",
-                unit = "pas",
-                values = state.trendPoints.map { it.label to it.steps },
-                lineColor = EmeraldPrimary
-            )
-        }
+    Card(
+        modifier = modifier.height(148.dp),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Forme matin",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = scoreColor.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = if (score > 0) "$animScore / 100" else "--",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scoreColor,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
 
-        item {
-            MetricLineTrendChart(
-                title = "Hydratation (${state.selectedTrendDays} jours)",
-                unit = "ml",
-                values = state.trendPoints.map { it.label to it.waterMl },
-                lineColor = SkySecondary
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = scoreColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = recommendation,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

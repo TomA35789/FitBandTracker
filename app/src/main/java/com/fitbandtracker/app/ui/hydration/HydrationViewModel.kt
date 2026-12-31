@@ -76,6 +76,13 @@ class HydrationViewModel @Inject constructor(
         }
     }
 
+    fun restoreLog(amountMl: Int) {
+        viewModelScope.launch {
+            hydrationRepository.addWater(today, amountMl)
+            runCatching { FitBandGlanceWidget().updateAll(context) }
+        }
+    }
+
     fun updateReminderSettings(
         enabled: Boolean,
         intervalMinutes: Int,

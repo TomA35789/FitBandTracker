@@ -12,7 +12,9 @@ import javax.inject.Inject
 
 data class SyncSummary(
     val syncedDays: Int,
-    val newWorkoutsCount: Int
+    val newWorkoutsCount: Int,
+    val heartRateSamples24h: Int = 0,
+    val latestHeartRateBpm: Int? = null
 )
 
 class SyncBand10ProUseCase @Inject constructor(
@@ -53,7 +55,9 @@ class SyncBand10ProUseCase @Inject constructor(
 
             SyncSummary(
                 syncedDays = payload.snapshots.size,
-                newWorkoutsCount = newWorkouts
+                newWorkoutsCount = newWorkouts,
+                heartRateSamples24h = payload.heartRateSamples24h,
+                latestHeartRateBpm = payload.latestHeartRateBpm
             )
         }
     }
