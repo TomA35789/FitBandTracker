@@ -15,8 +15,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.QrCodeScanner
@@ -354,7 +354,7 @@ fun DashboardScreen(
                     title = "Pas du jour",
                     value = "${bio?.steps ?: 0}",
                     subtitle = "Band 10 Pro",
-                    icon = Icons.Rounded.DirectionsWalk,
+                    icon = Icons.AutoMirrored.Rounded.DirectionsWalk,
                     accentColor = EmeraldPrimary,
                     modifier = Modifier.weight(1f)
                 )

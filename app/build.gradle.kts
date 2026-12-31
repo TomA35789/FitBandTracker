@@ -9,7 +9,7 @@ plugins {
 
 android {
     namespace = "com.fitbandtracker.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.fitbandtracker.app"
@@ -99,6 +99,7 @@ dependencies {
     implementation(libs.camerax.lifecycle)
     implementation(libs.camerax.view)
     implementation(libs.mlkit.barcode.scanning)
+    implementation(libs.guava)
 
     testImplementation(libs.junit)
 }
