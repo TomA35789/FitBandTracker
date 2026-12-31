@@ -4,6 +4,19 @@ Application Android native de suivi nutritionnel, sportif et d'hydratation intel
 
 ---
 
+## Télécharger l'application (1 clic — sans compte GitHub)
+
+[![Télécharger FitBandTracker.apk](https://img.shields.io/badge/T%C3%A9l%C3%A9charger-FitBandTracker.apk-10B981?style=for-the-badge&logo=android&logoColor=white)](https://github.com/TomA35789/FitBandTracker/releases/latest/download/FitBandTracker.apk)
+
+👉 **[Lien direct vers FitBandTracker.apk](https://github.com/TomA35789/FitBandTracker/releases/latest/download/FitBandTracker.apk)** *(ou voir toutes les versions sur la page [Releases](https://github.com/TomA35789/FitBandTracker/releases))*
+
+### Installation sur Android (30 secondes)
+1. Cliquez sur le bouton vert **Télécharger FitBandTracker.apk** ci-dessus depuis votre téléphone Android.
+2. Ouvrez le fichier **`FitBandTracker.apk`** une fois téléchargé.
+3. Si Android le demande, activez **Autoriser depuis cette source**, puis appuyez sur **Installer**.
+
+---
+
 ## Fonctionnalités
 
 ### Tableau de bord & Analyse
@@ -32,24 +45,13 @@ Application Android native de suivi nutritionnel, sportif et d'hydratation intel
 
 ## Stack technique
 
-* **Langage :** Kotlin (100%) — Min SDK 26 (Android 8.0) / Target SDK 35
+* **Langage :** Kotlin (100%) — Min SDK 26 (Android 8.0) / Target SDK 35 (`compileSdk 36`)
 * **Interface :** Jetpack Compose (Material Design 3, thèmes clair/sombre) & Jetpack Glance
 * **Architecture :** MVVM + Clean Architecture
 * **Base de données & Tâches de fond :** Room Database, WorkManager, Coroutines & StateFlow
-* **Réseau & Injection :** Retrofit, Kotlinx Serialization, Hilt
-* **Capteurs & APIs :** Android Health Connect, BLE, CameraX + ML Kit, Open Food Facts
-* **CI/CD :** GitHub Actions (compilation automatique de l'APK)
-
----
-
-## Installation de l'APK via GitHub Actions
-
-Ce dépôt utilise **GitHub Actions** pour compiler automatiquement l'application dans le cloud à chaque modification sur la branche `main`.
-
-1. Rendez-vous dans l'onglet **Actions** de ce dépôt GitHub.
-2. Cliquez sur le dernier workflow réussi (**Build Android APK** avec une coche verte).
-3. En bas de la page, dans la section **Artifacts**, téléchargez **FitBandTracker-debug-apk**.
-4. Décompressez le fichier `.zip` sur votre téléphone Android et ouvrez `app-debug.apk` pour l'installer *(autorisez l'installation depuis des sources inconnues si demandé)*.
+* **Réseau & Injection :** Retrofit, Kotlinx Serialization, Hilt (KSP)
+* **Capteurs & APIs :** Android Health Connect, BLE (`0x180D`), CameraX + ML Kit, Open Food Facts
+* **CI/CD :** GitHub Actions (compilation automatique de l'APK + publication automatique sur GitHub Releases)
 
 ---
 

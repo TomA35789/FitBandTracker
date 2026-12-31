@@ -1,4 +1,4 @@
-name: Android CI - Build FitBandTracker APK
+name: Android CI - Build & Release FitBandTracker APK
 
 on:
   push:
@@ -8,6 +8,9 @@ on:
     branches:
       - main
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -32,9 +35,29 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug
 
+      - name: Prepare direct APK file
+        run: cp app/build/outputs/apk/debug/app-debug.apk FitBandTracker.apk
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: FitBandTracker-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish Direct Download Release (latest)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: FitBandTracker (Dernière version Android)
+          body: |
+            ### Installation rapide (1 clic, sans compte GitHub requis)
+            1. Téléchargez **`FitBandTracker.apk`** ci-dessous directement sur votre téléphone Android.
+            2. Ouvrez le fichier téléchargé et autorisez l'installation depuis cette source si demandé.
+            3. Lancez **FitBandTracker** et connectez **Health Connect** pour synchroniser votre **Band 10 Pro**.
+          files: FitBandTracker.apk
+          make_latest: "true"
+          overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
